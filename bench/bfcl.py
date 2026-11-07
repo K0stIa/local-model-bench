@@ -1,0 +1,152 @@
+"""Pinned BFCL sample with an explicitly adapted, non-executing JSON grader."""
+import copy
+import hashlib
+import json
+import math
+import pathlib
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'bfcl'
+CATEGORIES = ('simple_python', 'multiple', 'parallel', 'parallel_multiple', 'irrelevance')
+SUBSET_SHA256 = 'df5a3df5b38a20b42ba28a313c30894fbfa5153abc13953b41ab7c67c675d14c'
+
+
+def schema(value):
+    """Convert BFCL's Python type names to JSON Schema without mutating input."""
+    if isinstance(value, list):
+        return [schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {key: schema(item) for key, item in value.items()}
+    if isinstance(result.get('type'), str):
+        result['type'] = {'dict': 'object', 'float': 'number', 'list': 'array', 'tuple': 'array'}.get(result['type'], result['type'])
+    return result
+
+
+def load():
+    raw = (ROOT / 'subset.jsonl').read_bytes()
+    if hashlib.sha256(raw).hexdigest() != SUBSET_SHA256:
+        raise ValueError('BFCL subset hash mismatch')
+    rows = [json.loads(line) for line in raw.splitlines()]
+    if len(rows) != 100 or len({r['question']['id'] for r in rows}) != 100:
+        raise ValueError('BFCL subset must contain 100 unique tasks')
+    tasks = []
+    for row in rows:
+        question = row['question']
+        if len(question['question']) != 1:
+            raise ValueError('Only single-turn BFCL tasks are supported')
+        mapping = {}
+        tools = []
+        for function in question['function']:
+            name = re.sub(r'[^a-zA-Z0-9_-]', '_', function['name'])
+            if name in mapping or not 1 <= len(name) <= 64:
+                raise ValueError('Invalid or colliding normalized BFCL function name')
+            mapping[name] = function['name']
+            converted = schema(function)
+            converted['name'] = name
+            tools.append({'type': 'function', 'function': converted})
+        tasks.append({'id': 'bfcl_' + question['id'], 'kind': 'bfcl',
+                      'protocol': 'bfcl-native-tool-calls-exact-alternatives-v1',
+                      'system': 'You are completing a hypothetical function-calling benchmark. All functions describe synthetic tools; calls are scored as data and never executed. Select the appropriate function calls and arguments for the request. If no available function can fulfill the request, do not call any function. Do not invent unavailable functions.',
+                      'category': row['category'], 'messages': copy.deepcopy(question['question'][0]),
+                      'tools': tools, 'name_mapping': mapping, 'source': row})
+    return tasks
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def _equal(actual, expected):
+    # JSON structural equality with booleans kept distinct from numbers.
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return type(actual) is type(expected) and actual == expected
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        return math.isfinite(actual) and math.isfinite(expected) and actual == expected
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(actual, dict):
+        return actual.keys() == expected.keys() and all(_equal(actual[k], expected[k]) for k in actual)
+    if isinstance(actual, list):
+        return len(actual) == len(expected) and all(_equal(a, b) for a, b in zip(actual, expected))
+    return actual == expected
+
+
+def _matches(call, expected):
+    if not isinstance(expected, dict) or len(expected) != 1:
+        return False
+    name, params = next(iter(expected.items()))
+    if call[0] != name or not isinstance(params, dict) or set(call[1]) - set(params):
+        return False
+    for key, alternatives in params.items():
+        if not isinstance(alternatives, list):
+            return False
+        if key not in call[1]:
+            if '' not in alternatives:
+                return False
+        elif not any(_equal(call[1][key], allowed) for allowed in alternatives):
+            return False
+    return True
+
+
+def _all_match(calls, expected):
+    """Bipartite matching avoids greedy mistakes when alternatives overlap."""
+    if len(calls) != len(expected):
+        return False
+    edges = [[i for i, answer in enumerate(expected) if _matches(call, answer)] for call in calls]
+    owners = {}
+    def visit(call_index, seen):
+        for answer in edges[call_index]:
+            if answer in seen:
+                continue
+            seen.add(answer)
+            if answer not in owners or visit(owners[answer], seen):
+                owners[answer] = call_index
+                return True
+        return False
+    return all(visit(i, set()) for i in range(len(calls)))
+
+
+def grade(task, message):
+    """Never evaluate response text, invoke a function, or access external services."""
+    result = {'functional_pass': False, 'strict_pass': False,
+              'protocol': 'bfcl-native-tool-calls-exact-alternatives-v1'}
+    try:
+        if message.get('function_call') is not None:
+            return result
+        raw_calls = message.get('tool_calls')
+        if raw_calls is None:
+            raw_calls = []
+        if not isinstance(raw_calls, list) or len(raw_calls) > 100:
+            return result
+        calls = []
+        for call in raw_calls:
+            if call.get('type') != 'function':
+                return result
+            function = call['function']
+            name = function['name']
+            arguments = function['arguments']
+            if not isinstance(name, str) or not isinstance(arguments, str) or len(arguments) > 1024 * 1024:
+                return result
+            args = json.loads(arguments, object_pairs_hook=_unique_object,
+                              parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            if not isinstance(args, dict):
+                return result
+            mapping = task.get('name_mapping')
+            if mapping is not None and name not in mapping:
+                return result
+            calls.append(((mapping or {}).get(name, name), args))
+        passed = _all_match(calls, task['source']['ground_truth'])
+        content = message.get('content')
+        strict = (message.get('role') == 'assistant'
+                  and (content is None or isinstance(content, str))
+                  and (bool(calls) or isinstance(content, str) and bool(content.strip())))
+        result.update(functional_pass=passed, strict_pass=passed and strict)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+        pass
+    return result

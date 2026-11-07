@@ -46,7 +46,7 @@ def _check_slots(root):
 def build_body(model,task,profile):
     if set(profile)&{'model','messages','tools','stream'}:raise ValueError('Profile cannot override model/messages/tools/stream')
     body={'model':model,'temperature':0,'seed':42,'max_tokens':1200,**profile,
-          'messages':[{'role':'system','content':SYSTEM}]+task['messages']}
+          'messages':[{'role':'system','content':task.get('system',SYSTEM)}]+task['messages']}
     if 'tools' in task:body['tools']=task['tools']
     return body
 

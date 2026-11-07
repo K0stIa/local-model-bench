@@ -33,3 +33,8 @@ class HealthFallbackTests(unittest.TestCase):
   for value in [None,'',[],{},False,-1]:
    with patch('bench.client.get_json',side_effect=[urllib.error.HTTPError('x',404,'not found',None,None),{'slots_processing':value}]):
     with self.assertRaises(RuntimeError):_check_slots('http://127.0.0.1:1')
+
+class PublicSuitePromptTests(unittest.TestCase):
+ def test_suite_system_prompt(self):
+  body=build_body('x',{'messages':[],'system':'Hypothetical tools, never execute.'},{})
+  self.assertEqual(body['messages'][0]['content'],'Hypothetical tools, never execute.')

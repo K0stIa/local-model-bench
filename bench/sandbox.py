@@ -3,16 +3,22 @@
 This is a local defense-in-depth test sandbox, not a VM or a claim that an
 unpatched host kernel is safe against arbitrary hostile machine code.
 """
-import os, pathlib, resource, shutil, signal, subprocess, tempfile, time, secrets
+import os, pathlib, resource, shutil, signal, subprocess, tempfile, time, secrets, sysconfig, functools
 
-def _limits():
-    resource.setrlimit(resource.RLIMIT_CPU,(5,5))
-    resource.setrlimit(resource.RLIMIT_AS,(512*1024**2,512*1024**2))
+def _limits(cpu_seconds=5, memory_mib=512):
+    resource.setrlimit(resource.RLIMIT_CPU,(cpu_seconds,cpu_seconds))
+    resource.setrlimit(resource.RLIMIT_AS,(memory_mib*1024**2,memory_mib*1024**2))
     resource.setrlimit(resource.RLIMIT_FSIZE,(1024**2,1024**2))
     resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
-def execute(source, timeout=8):
+def execute(source, timeout=8, cpu_seconds=5, memory_mib=512):
+    if type(memory_mib) is not int or not 128 <= memory_mib <= 1024:
+        raise ValueError("Memory limit must be an integer from 128 to 1024 MiB")
+    if type(cpu_seconds) is not int or not 1 <= cpu_seconds <= 60:
+        raise ValueError("CPU limit must be an integer from 1 to 60 seconds")
+    if not 0 < timeout <= 90:
+        raise ValueError("Wall timeout must be positive and at most 90 seconds")
     if not shutil.which('bwrap'): raise RuntimeError('bubblewrap required; no unsafe fallback')
     with tempfile.TemporaryDirectory(prefix='modelbench-') as folder:
         p=pathlib.Path(folder); marker='BENCH_COMPLETE_'+secrets.token_hex(24)
@@ -24,15 +30,18 @@ def execute(source, timeout=8):
         command += ['--proc','/proc','--dir','/dev','--dev-bind','/dev/null','/dev/null','--dev-bind','/dev/urandom','/dev/urandom','--size',str(16*1024**2),'--tmpfs','/tmp','--dir','/work',
                     '--ro-bind',str(p/'candidate.py'),'/work/candidate.py',
                     '--remount-ro','/','--chdir','/work','--clearenv','--setenv','PATH','/usr/bin',
-                    '--setenv','HOME','/tmp','/usr/bin/python3','-I','-B','/work/candidate.py']
+                    '--setenv','HOME','/tmp',
+                    '--setenv','OPENBLAS_NUM_THREADS','1','--setenv','OMP_NUM_THREADS','1',
+                    '--setenv','LD_LIBRARY_PATH',':'.join('/usr/lib/'+sysconfig.get_config_var('MULTIARCH')+'/'+x for x in ('blas','lapack')),
+                    '/usr/bin/python3','-I','-B','/work/candidate.py']
         start=time.monotonic(); timed_out=False
         with open(p/'stdout','wb') as out,open(p/'stderr','wb') as err:
-            proc=subprocess.Popen(command,stdout=out,stderr=err,preexec_fn=_limits,start_new_session=True)
+            proc=subprocess.Popen(command,stdout=out,stderr=err,preexec_fn=functools.partial(_limits,cpu_seconds,memory_mib),start_new_session=True)
             try: proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out=True
                 os.killpg(proc.pid,signal.SIGKILL); proc.wait()
-        stderr=(p/'stderr').read_bytes()[:16000].decode(errors='replace')
+        stderr=(p/'stderr').read_bytes()[-16000:].decode(errors='replace')
         if 'bwrap:' in stderr: raise RuntimeError('Sandbox unavailable: '+stderr)
         return {'passed':proc.returncode==0 and not timed_out and marker in (p/'stdout').read_text(errors='replace'),'returncode':proc.returncode,
                 'timeout':timed_out,'wall_s':round(time.monotonic()-start,4),

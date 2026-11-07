@@ -8,14 +8,14 @@ def main():
     p=argparse.ArgumentParser(description='Local-only model benchmark; generated code runs in bubblewrap')
     sub=p.add_subparsers(dest='command',required=True)
     run=sub.add_parser('run');run.add_argument('--endpoint',required=True);run.add_argument('--model',required=True)
-    run.add_argument('--suite',choices=['custom','humaneval'],default='custom');run.add_argument('--limit',type=int,default=20)
+    run.add_argument('--suite',choices=['custom','humaneval','humanevalplus','bfcl','assist-mini'],default='custom');run.add_argument('--limit',type=int,default=20)
     run.add_argument('--seed',type=int,default=42);run.add_argument('--repeat',type=int,default=1)
     run.add_argument('--profile',type=pathlib.Path,required=True);run.add_argument('--output',type=pathlib.Path,required=True)
     run.add_argument('--timeout',type=float,default=120);run.add_argument('--budget',type=float,default=1200)
     run.add_argument('--task',action='append',help='Exact task id, repeat to choose multiple')
     run.add_argument('--runtime-manifest',type=pathlib.Path,help='Sanitized JSON manifest: GGUF hash/revision, runtime and server flags')
     run.add_argument('--dry-run',action='store_true')
-    ls=sub.add_parser('list');ls.add_argument('--suite',choices=['custom','humaneval'],default='custom')
+    ls=sub.add_parser('list');ls.add_argument('--suite',choices=['custom','humaneval','humanevalplus','bfcl','assist-mini'],default='custom')
     report=sub.add_parser('report');report.add_argument('path',type=pathlib.Path)
     args=p.parse_args()
     if args.command=='report':
@@ -37,14 +37,14 @@ def main():
     if args.dry_run:
         print(json.dumps({'model':args.model,'tasks':[t['id'] for t in tasks],'repeat':args.repeat,'profile':profile,'endpoint':endpoint},indent=2));return
     # Fail closed before spending inference time on an unusable execution backend.
-    if any(t['kind']!='agent' for t in tasks):
+    if any(t['kind'] in ('code','humaneval','humanevalplus') for t in tasks):
         from .sandbox import execute
         if not execute('assert True')['passed']:raise RuntimeError('Sandbox preflight failed')
     ensure_idle(endpoint)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     root=pathlib.Path(__file__).resolve().parent.parent
     runtime=json.loads(args.runtime_manifest.read_text()) if args.runtime_manifest else None
-    manifest={'type':'manifest','created_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'model':args.model,'endpoint':endpoint,'suite':args.suite,'task_ids':[t['id'] for t in tasks],'profile':profile,'seed':args.seed,'repeat':args.repeat,'timeout':args.timeout,'budget':args.budget,'python':platform.python_version(),'platform':platform.platform(),**git_state(root),'source_sha256':source_digest(root),'runtime_manifest':runtime,'runtime_manifest_sha256':hashlib.sha256(args.runtime_manifest.read_bytes()).hexdigest() if args.runtime_manifest else None,'protocol':'chat-function-body-v1'}
+    manifest={'type':'manifest','created_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'model':args.model,'endpoint':endpoint,'suite':args.suite,'task_ids':[t['id'] for t in tasks],'profile':profile,'seed':args.seed,'repeat':args.repeat,'timeout':args.timeout,'budget':args.budget,'python':platform.python_version(),'platform':platform.platform(),**git_state(root),'source_sha256':source_digest(root),'runtime_manifest':runtime,'runtime_manifest_sha256':hashlib.sha256(args.runtime_manifest.read_bytes()).hexdigest() if args.runtime_manifest else None,'protocol':tasks[0].get('protocol',args.suite+'-chat-v1') if tasks else args.suite+'-chat-v1'}
     start=time.monotonic()
     with args.output.open('x') as f:
         def emit(record):f.write(json.dumps(record,ensure_ascii=False)+'\n');f.flush()

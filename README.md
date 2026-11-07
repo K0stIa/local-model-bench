@@ -81,3 +81,7 @@ Only aggregate metrics are included; raw responses and logs remain local.
 ## Seven installed models
 
 [Complete seven-model comparison](results/seven-models-20261107/REPORT.md) adds Qwen27, both Gemma sizes, MiMo9 and a separately labeled GPT-OSS native reasoning track.
+
+## Full public and synthetic comparison
+
+HumanEval+ (164 tasks, 124,253 cases), a frozen 100-case BFCL subset and 32-case assist-mini are available. See [protocols, validation caveats and run procedure](docs/PUBLIC_BENCHMARKS.md). These adapted protocols are reported separately from historical smoke results.
