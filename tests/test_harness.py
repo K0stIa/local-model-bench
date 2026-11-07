@@ -20,3 +20,15 @@ class StorageTests(unittest.TestCase):
  def test_root_readonly_and_tmp_bounded(self):
   code='import os\nassert os.statvfs("/tmp").f_blocks*os.statvfs("/tmp").f_frsize <= 16*1024**2\ntry: open("/work/escape", "w"); raise AssertionError("writable root")\nexcept OSError: pass\nassert not os.path.exists("/dev/shm")'
   self.assertTrue(execute(code)['passed'])
+
+class LauncherClassificationTests(unittest.TestCase):
+ def test_candidate_stderr_is_not_launcher_status(self):
+  self.assertTrue(execute('import sys; print("bwrap: synthetic candidate text",file=sys.stderr)')['passed'])
+  self.assertFalse(execute('import sys; print("bwrap: synthetic candidate text",file=sys.stderr); assert False')['passed'])
+ def test_missing_bootstrap_is_infrastructure_failure(self):
+  from unittest.mock import patch
+  from types import SimpleNamespace
+  process=SimpleNamespace(pid=1,returncode=1,wait=lambda timeout:1)
+  with patch('bench.sandbox.subprocess.Popen',return_value=process):
+   with self.assertRaisesRegex(RuntimeError,'Sandbox'):
+    execute('assert True')

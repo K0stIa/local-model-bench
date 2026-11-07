@@ -39,7 +39,9 @@ def main():
     # Fail closed before spending inference time on an unusable execution backend.
     if any(t['kind'] in ('code','humaneval','humanevalplus') for t in tasks):
         from .sandbox import execute
-        if not execute('assert True')['passed']:raise RuntimeError('Sandbox preflight failed')
+        probe='import numpy as np\nassert np.allclose([1.0],[1.0])' if any(t['kind']=='humanevalplus' for t in tasks) else 'assert True'
+        check=execute(probe)
+        if not check['passed']:raise RuntimeError('Sandbox preflight failed: '+check.get('stderr',''))
     ensure_idle(endpoint)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     root=pathlib.Path(__file__).resolve().parent.parent

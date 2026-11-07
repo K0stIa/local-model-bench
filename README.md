@@ -11,7 +11,7 @@ Reproducible local benchmarks for coding, tool calling and interpretation of syn
 
 ## Quick start
 
-Requires Linux, Python 3.12+, git and bubblewrap with user namespaces enabled. No Python dependencies. Model-free validation:
+Requires Linux, Python 3.12+, git and bubblewrap with user namespaces enabled. The original suites use Python's standard library. HumanEval+ additionally requires NumPy in the sandbox's system Python (validated here with NumPy 1.26.4). Model-free validation:
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -85,3 +85,5 @@ Only aggregate metrics are included; raw responses and logs remain local.
 ## Full public and synthetic comparison
 
 HumanEval+ (164 tasks, 124,253 cases), a frozen 100-case BFCL subset and 32-case assist-mini are available. See [protocols, validation caveats and run procedure](docs/PUBLIC_BENCHMARKS.md). These adapted protocols are reported separately from historical smoke results.
+
+[Audited four-model public benchmark results](results/public-20261107/REPORT.md) include all 164 HumanEval+ tasks, the fixed BFCL sample and assist-mini v2. Qwen27 and Gemma12 follow in the same sequential workflow.

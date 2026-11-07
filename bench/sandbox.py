@@ -22,7 +22,8 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512):
     if not shutil.which('bwrap'): raise RuntimeError('bubblewrap required; no unsafe fallback')
     with tempfile.TemporaryDirectory(prefix='modelbench-') as folder:
         p=pathlib.Path(folder); marker='BENCH_COMPLETE_'+secrets.token_hex(24)
-        bootstrap='import resource\nresource.setrlimit(resource.RLIMIT_NPROC,(0,0))\nexec(compile('+repr(source)+', \"candidate\", \"exec\"))\nprint('+repr(marker)+')\n'
+        started='BENCH_STARTED_'+secrets.token_hex(24)
+        bootstrap='import resource\nresource.setrlimit(resource.RLIMIT_NPROC,(0,0))\nprint('+repr(started)+',flush=True)\nexec(compile('+repr(source)+', \"candidate\", \"exec\"))\nprint('+repr(marker)+')\n'
         (p/'candidate.py').write_text(bootstrap)
         command=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL',
                  '--ro-bind','/usr','/usr','--ro-bind','/lib','/lib']
@@ -42,7 +43,9 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512):
                 timed_out=True
                 os.killpg(proc.pid,signal.SIGKILL); proc.wait()
         stderr=(p/'stderr').read_bytes()[-16000:].decode(errors='replace')
-        if 'bwrap:' in stderr: raise RuntimeError('Sandbox unavailable: '+stderr)
-        return {'passed':proc.returncode==0 and not timed_out and marker in (p/'stdout').read_text(errors='replace'),'returncode':proc.returncode,
+        stdout=(p/'stdout').read_text(errors='replace')
+        if started not in stdout:
+            raise RuntimeError('Sandbox initialization failed: '+stderr)
+        return {'passed':proc.returncode==0 and not timed_out and marker in stdout,'returncode':proc.returncode,
                 'timeout':timed_out,'wall_s':round(time.monotonic()-start,4),
-                'stdout':(p/'stdout').read_bytes()[:16000].decode(errors='replace'),'stderr':stderr}
+                'stdout':stdout[:16000],'stderr':stderr}
