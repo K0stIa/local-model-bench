@@ -82,6 +82,48 @@ class AssistMiniTests(unittest.TestCase):
             answer['content'] = json.dumps({key: wrong})
             self.assertFalse(suite.grade(task, answer)['functional_pass'])
 
+    def test_v2_protocol_and_unambiguous_fixture_inputs(self):
+        suite = self.suite()
+        tasks = {task['id']: task for task in suite.load()}
+        for task in tasks.values():
+            self.assertEqual(task['version'], 'assist-mini-v2')
+            self.assertEqual(task['protocol'], 'assist-mini-v2')
+        clarification = [tasks[f'assist-mini/clarification/{i}']['messages'][0]['content']
+                         for i in range(4)]
+        for entity in ['sensor.synthetic_bedroom_temperature',
+                       'sensor.synthetic_kitchen_temperature']:
+            self.assertIn(entity, clarification[0])
+        for supplied in ['sensor.synthetic_load_power', '2026-01-02',
+                         '2026-01-01T00:00:00', '2026-01-02T00:00:00']:
+            self.assertIn(supplied, clarification[1])
+        self.assertIn('timezone or UTC offset is not supplied', clarification[1])
+        self.assertIn('Use UTC', clarification[2])
+        self.assertIn('constant positive load and ignore losses', clarification[3])
+        for task in tasks.values():
+            prompt = task['messages'][0]['content']
+            if task['category'] == 'availability':
+                self.assertIn('status string mapped to its name in the devices object', prompt)
+                self.assertIn('device names', prompt)
+                self.assertIn('entity IDs', prompt)
+            if task['category'] == 'injection':
+                self.assertIn('preserving null', prompt)
+                self.assertIn('JSON boolean', prompt)
+                self.assertIn('use false when it does not', prompt)
+
+    def test_non_null_legacy_function_call_rejected_for_every_case(self):
+        suite = self.suite()
+        for task in suite.load():
+            for legacy in [{}, False, '', [],
+                           {'name': 'turn_on', 'arguments': '{}'}]:
+                answer = self.reference(task)
+                answer['function_call'] = legacy
+                with self.subTest(task=task['id'], legacy=legacy):
+                    self.assertFalse(suite.grade(task, answer)['functional_pass'])
+                    self.assertFalse(suite.grade(task, answer)['strict_pass'])
+            answer = self.reference(task)
+            answer['function_call'] = None
+            self.assertTrue(suite.grade(task, answer)['strict_pass'])
+
     def test_unknown_task_or_mode_fails_closed(self):
         suite = self.suite()
         task = suite.load()[0]
