@@ -136,6 +136,10 @@ def audit(root):
             'bfcl_common_60': sum(suites['bfcl']['categories'][c]['functional'] for c in ('simple_python', 'multiple', 'irrelevance')),
             **suite_efficiency(all_rows),
         }
+    protocols = {model['bfcl_protocol'] for model in models.values()}
+    if len(protocols) != 1:
+        # Adapted and official-AST BFCL verdicts are not comparable side by side.
+        raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
             'protocol': 'local public benchmark subsets and synthetic tasks (no official leaderboard scores)',
             'raw_traces_published': False, 'models': models}

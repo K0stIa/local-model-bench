@@ -11,6 +11,7 @@ from .status import Status
 
 def _records(path):
     protocol = None
+    seed = 42
     with path.open(encoding='utf-8') as trace:
         for line_number, line in enumerate(trace, 1):
             if not line.strip():
@@ -25,8 +26,9 @@ def _records(path):
             task_id = record.get('task')
             if record.get('type') == 'manifest':
                 protocol = record.get('protocol')
+                seed = record.get('seed', 42)
             if record.get('type') == 'result' and isinstance(task_id, str) and task_id.startswith('bfcl_'):
-                yield location, record, protocol
+                yield location, record, protocol, seed
 
 
 def _response_choice(record):
@@ -53,7 +55,7 @@ def disagreement_report(paths):
     seen = set()
     disagreements = []
     for path in paths:
-        for location, record, protocol in _records(path):
+        for location, record, protocol, seed in _records(path):
             task_id = record['task']
             if task_id not in tasks:
                 raise ValueError(f'{location}: unknown BFCL task {task_id!r}')
@@ -65,7 +67,8 @@ def disagreement_report(paths):
             if choice is None:
                 outcomes['unusable'] += 1
                 continue
-            key = (model, task_id, record.get('repeat'), record.get('sampling_seed'))
+            # Legacy rows have no sampling_seed; they were sampled with the run seed.
+            key = (model, task_id, record.get('repeat'), record.get('sampling_seed', seed))
             if key in seen:
                 outcomes['duplicate'] += 1
                 continue
@@ -78,16 +81,14 @@ def disagreement_report(paths):
             error = checked['official_ast_error']
             if checked['status'] == Status.INFRA_ERROR:
                 raise ValueError(f"{location}: {error['details'][0]}")
-            checker_exception = any(isinstance(item, dict) and item.get('type') == 'checker_exception'
-                                    for item in (error, score.get('official_ast_error')))
-            if checker_exception:
-                outcomes['checker_exception'] += 1
-
             finish = record.get('finish_reason', choice.get('finish_reason'))
             if finish == 'length' or score.get('truncated') or score.get('status') == Status.TRUNCATED:
                 outcomes['truncated'] += 1
                 continue
-            if checker_exception:
+            # Only the fresh grade matters: a recorded checker exception may have
+            # been fixed in the port since the trace was written.
+            if isinstance(error, dict) and error.get('type') == 'checker_exception':
+                outcomes['checker_exception'] += 1
                 continue
 
             if bfcl.PROTOCOL in (protocol, score.get('protocol')):

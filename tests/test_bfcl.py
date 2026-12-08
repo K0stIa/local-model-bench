@@ -186,6 +186,38 @@ class BFCLTests(unittest.TestCase):
         self.assertFalse(bfcl.grade(task, native_message([('f', {})]))['official_ast_pass'])
         self.assertFalse(bfcl.grade(task, {'tool_calls': 'bad'})['official_ast_pass'])
 
+    def test_irrelevance_follows_upstream_decode_rule(self):
+        # Upstream decodes native tool-call arguments with json.loads; when that raises,
+        # its relevance runner counts the response as containing no call.
+        task = fixture_task([], {}, [], 'irrelevance')
+        broken = native_message([('f', {})])
+        broken['tool_calls'][0]['function']['arguments'] = '{"x": '
+        score = bfcl.grade(task, broken)
+        self.assertTrue(score['official_ast_pass'], score)
+        self.assertTrue(score['functional_pass'])
+        self.assertEqual(score['status'], 'pass')
+        self.assertFalse(score['adapted_pass'])
+        self.assertFalse(score['strict_pass'])
+        # Duplicate keys and NaN decode upstream (plain json.loads), so the call counts.
+        for arguments in ('{"x":1,"x":2}', '{"x": NaN}'):
+            with self.subTest(arguments=arguments):
+                message = native_message([('f', {})])
+                message['tool_calls'][0]['function']['arguments'] = arguments
+                self.assertFalse(bfcl.grade(task, message)['official_ast_pass'])
+        relevant = fixture_task([{'f': {'x': [1]}}], {'x': {'type': 'integer'}}, ['x'])
+        score = bfcl.grade(relevant, broken)
+        self.assertFalse(score['official_ast_pass'])
+        self.assertEqual(score['status'], 'format_error')
+
+    def test_adapted_grader_exception_is_recorded(self):
+        task = fixture_task([{'f': {'x': [1]}}], {'x': {'type': 'integer'}}, ['x'])
+        task['name_mapping'] = {'f': 'f'}
+        with patch('bench.bfcl._all_match', side_effect=TypeError('boom')):
+            score = bfcl.grade(task, native_message([('f', {'x': 1})]))
+        self.assertEqual(score['adapted_error'], 'TypeError')
+        self.assertFalse(score['adapted_pass'])
+        self.assertTrue(score['official_ast_pass'])
+
     def test_malformed_and_python_text_are_not_executed(self):
         task = fixture_task([{'f': {'x': [1]}}], {'x': {'type': 'integer'}}, ['x'])
         for msg in ({'content': 'f(x=1)'}, {'tool_calls': [{}]}, {'tool_calls': None}, native_message([('f', [])])):
@@ -282,7 +314,10 @@ class BFCLFixtureTests(unittest.TestCase):
                     else:
                         function = calls[0]['function']
                         args = json.loads(function['arguments'])
-                        args[next(iter(args))] = None
+                        if args:
+                            args[next(iter(args))] = None
+                        else:
+                            args['unexpected_argument'] = 1
                         function['arguments'] = json.dumps(args)
                 score = bfcl.grade(task, message)
                 self.assertFalse(score['functional_pass'], score)
@@ -428,7 +463,10 @@ class BFCLUpstreamParityTests(unittest.TestCase):
                     decoded = [{task['name_mapping'][function['name']]: json.loads(function['arguments'])}
                                for function in (call['function'] for call in variant)]
                     if category == 'irrelevance':
-                        expected = not decoded  # BFCL handles irrelevance before AST comparison.
+                        # Upstream eval_runner._evaluate_single_relevance_entry: irrelevance
+                        # passes iff decoding yields no call. Undecodable arguments are
+                        # covered by test_irrelevance_follows_upstream_decode_rule.
+                        expected = not decoded
                     else:
                         expected = upstream['ast_checker'](
                             source['question']['function'], decoded, source['ground_truth'],
@@ -512,13 +550,18 @@ class BFCLRegradeTests(unittest.TestCase):
                'response': {'choices': [{'message': reference_message(task)}]},
                'score': {'functional_pass': True}}
         seeded = dict(row, sampling_seed=42)
+        # A legacy row without sampling_seed was sampled with the run seed (42 here),
+        # so it is the same attempt as an explicit sampling_seed=42 row.
         run = self.run_regrade(
             [row, seeded, dict(row, repeat=1, error='runner stopped')],
             [dict(row, score={'functional_pass': False}), seeded,
              dict(row, sampling_seed=43), dict(row, repeat=1)],
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn('| fixture | 4 | 4 | 0 | 0 | 0 | 0 | 1 | 2 | 0 |', run.stdout)
+        self.assertIn('| fixture | 3 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 0 |', run.stdout)
+        run = self.run_regrade([{'type': 'manifest', 'seed': 7}, row], [seeded])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('| fixture | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |', run.stdout)
 
     def test_regrade_counts_checker_exceptions(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
@@ -528,7 +571,8 @@ class BFCLRegradeTests(unittest.TestCase):
                          'official_ast_error': {'type': 'checker_exception'}}}
         run = self.run_regrade([row])
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn('| fixture | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |', run.stdout)
+        # A recorded checker exception does not block re-grading once the port is fixed.
+        self.assertIn('| fixture | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |', run.stdout)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'trace.jsonl'
             path.write_text(json.dumps(dict(row, score={'functional_pass': True})), encoding='utf-8')

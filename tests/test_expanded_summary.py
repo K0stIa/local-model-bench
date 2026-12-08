@@ -92,9 +92,16 @@ class CoverageTests(unittest.TestCase):
                 header, first, *remaining = map(json.loads, original_path.read_text().splitlines())
                 original_path.write_text('\n'.join(map(json.dumps, [header, first])) + '\n')
                 resumed_path.write_text('\n'.join(map(json.dumps, [header, *remaining])) + '\n')
+                # Adapted and official-AST verdicts must not sit side by side.
+                with self.assertRaisesRegex(ValueError, 'different BFCL protocols'):
+                    module.audit(root)
+                beta_path = root / 'fixture-b' / 'full-bfcl.jsonl'
+                beta_rows = [json.loads(line) for line in beta_path.read_text().splitlines()]
+                beta_rows[0]['protocol'] = legacy_protocol
+                beta_path.write_text('\n'.join(map(json.dumps, beta_rows)) + '\n')
                 report = module.audit(root)
-                for name, protocol in protocols.items():
-                    self.assertEqual(report['models'][name]['bfcl_protocol'], protocol)
+                for name in models:
+                    self.assertEqual(report['models'][name]['bfcl_protocol'], legacy_protocol)
                 self.assertNotIn('adapted', report['protocol'])
 
                 mixed_header = dict(header, protocol=bfcl.PROTOCOL)

@@ -58,8 +58,12 @@ The loader verifies that digest before using it. No network is needed at run tim
 `official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
 failure type and details. `strict_pass` also requires an assistant-role message
 with string or null content and either valid calls or nonempty response text.
-An empty response can satisfy functional irrelevance. A non-null legacy
-`function_call` fails both checks. The runner still marks length-limited
+An empty response can satisfy functional irrelevance. As in upstream's
+relevance runner, irrelevance also passes when a tool call's arguments are not
+valid JSON, because upstream's decoder then finds no call. Duplicate keys and
+`NaN` still count as a call, as they decode with plain `json.loads`. A non-null
+legacy `function_call` fails both checks. If the legacy adapted grader raises,
+`adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
 attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
 raw verdicts retain the checks of the received message.
 
@@ -77,7 +81,14 @@ legacy traces, it falls back to `functional_pass`. When a v2 trace lacks
 The report counts truncated attempts, unusable responses, duplicate attempts,
 and checker exceptions separately from compared attempts. A retry can supply
 a response missing from an earlier trace. When more than one usable response
-shares a model, task, repeat, and optional sampling seed, the first one wins.
+shares a model, task, repeat, and sampling seed, the first one wins. A row
+without a sampling seed uses its manifest's `seed` (42 when absent). Only the
+fresh grade decides whether an attempt is a checker exception, so a recorded
+exception does not block re-grading after a port fix. Truncated attempts are
+counted as truncated only.
+
+`scripts/summarize_expanded.py` refuses to combine BFCL results graded under
+different protocols, within one model or across models.
 
 ```sh
 python3 -B -m bench.bfcl_regrade TRACE.jsonl MORE-TRACES.jsonl > bfcl-disagreements.md
@@ -100,7 +111,8 @@ argument type and value changes, set
 `BFCL_UPSTREAM_CHECKER` to the pinned `ast_checker.py` in a local Gorilla checkout
 and run the same test command. The comparison checks the source hash before
 running the upstream Python checker on decoded calls. For irrelevance it checks
-the separate BFCL no-call rule.
+the separate BFCL no-call rule. The comparison was last run against Gorilla
+commit `6ea5797` on 2026-12-08 for PR #10 and found no differences.
 
 The 100 native reference messages produced two differences from the adapted
 grader. In `multiple_119`, the AST checker accepts scalar fields inside the

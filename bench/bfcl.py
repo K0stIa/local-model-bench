@@ -130,6 +130,7 @@ def grade(task, message):
         if not isinstance(raw_calls, list) or len(raw_calls) > 100:
             return result
         calls = []
+        arguments_decoded = True
         for call in raw_calls:
             if call.get('type') != 'function':
                 return result
@@ -138,17 +139,32 @@ def grade(task, message):
             arguments = function['arguments']
             if not isinstance(name, str) or not isinstance(arguments, str) or len(arguments) > 1024 * 1024:
                 return result
-            args = json.loads(arguments, object_pairs_hook=_unique_object,
-                              parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            try:
+                args = json.loads(arguments, object_pairs_hook=_unique_object,
+                                  parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            except json.JSONDecodeError:
+                # Upstream's json.loads would fail here too. Duplicate keys and
+                # NaN/Infinity raise plain ValueError: upstream would decode those.
+                arguments_decoded = False
+                break
             if not isinstance(args, dict):
                 return result
             mapping = task.get('name_mapping')
             if mapping is not None and name not in mapping:
                 return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
-                    'type': 'wrong_func_name', 'details': ['Function name is absent from the advertised tools.'],
+                    'type': 'simple_function_checker:wrong_func_name',
+                    'details': ['Function name is absent from the advertised tools.'],
                 })
             calls.append(((mapping or {}).get(name, name), args))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+        return result
+    if not arguments_decoded:
+        # Upstream decodes tool-call arguments with json.loads before checking. When
+        # that raises, its relevance runner counts the response as containing no
+        # function call, which passes irrelevance and fails every other category.
+        if task.get('category') == 'irrelevance':
+            return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
+                        official_ast_error=None)
         return result
 
     # Missing task data is a harness problem (infra_error, which stops the run).
@@ -163,9 +179,10 @@ def grade(task, message):
         })
     try:
         result['adapted_pass'] = _all_match(calls, answers)
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
-        # Preserve the legacy verdict without making the AST verdict depend on it.
-        pass
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError) as exc:
+        # Keep the AST verdict independent of the legacy grader, but leave a marker:
+        # before WOR-294 this exception made the attempt an infra_error.
+        result['adapted_error'] = type(exc).__name__
     # The checker walks model-controlled values. An exception there must not
     # stop a long unattended run, but it may also be a port bug, so it is
     # recorded as `unknown` (visible in every status count, still in the
