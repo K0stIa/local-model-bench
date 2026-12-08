@@ -64,7 +64,16 @@ available for audit and review.
 The auditor checks complete coverage and unique attempts against the original
 manifest for each model and suite. Each resumed manifest must use the same
 selection seed and profile and draw its tasks and sampling seeds from the
-original manifest. The November 7 task ID list uses selection seed 42 for
+original manifest. Each result, including a transport error, must record an
+integer `request.seed` that matches the row's `sampling_seed` and belongs to
+the manifest's attempt plan. A row can omit `sampling_seed` only when the
+manifest has a single sampling seed. The auditor uses that seed. For legacy
+manifests without `sampling_seeds`, the auditor takes the seed from
+`profile.seed` or falls back to 42, the seed the legacy client sent when the
+profile had none. The manifest's `seed` only selects tasks. A missing
+`request.seed` fails the audit for all traces.
+
+The November 7 task ID list uses selection seed 42 for
 164 HumanEval+, 100 BFCL, and 32 assist-mini tasks from `bench.core.select_tasks`. Use
 `--expected-tasks FILE` with a JSON mapping of suite names to task ID lists
 or `--expected-counts suite=N,...` with distinct task counts to check coverage
