@@ -54,7 +54,6 @@ class CompareRealRunTests(unittest.TestCase):
                 '--timeout', '180', '--budget', '14400', '--output', str(output), *args]
         with (patch('sys.argv', argv), contextlib.redirect_stdout(io.StringIO()),
               contextlib.redirect_stderr(io.StringIO()),
-              contextlib.redirect_stderr(io.StringIO()),
               patch('bench.client.OPENER.open', side_effect=endpoint),
               patch('bench.__main__._preflight', return_value={}),
               patch('bench.__main__.grade', side_effect=grade)):

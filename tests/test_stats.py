@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from itertools import combinations
 from math import comb
@@ -26,6 +27,16 @@ class ExactTests(unittest.TestCase):
             with self.subTest(b=b, c=c):
                 self.assertEqual(mcnemar(b, c), expected)
                 self.assertEqual(mcnemar(c, b), expected)
+
+    @unittest.skipUnless(importlib.util.find_spec('scipy'), 'scipy is not installed')
+    def test_matches_scipy_binomtest_on_a_grid_when_scipy_is_available(self):
+        from scipy.stats import binomtest
+        from bench.stats import exact_binomial_test
+
+        for n in range(0, 60):
+            for k in range(n + 1):
+                self.assertAlmostEqual(exact_binomial_test(k, n), binomtest(k, n, 0.5).pvalue,
+                                       delta=1e-12, msg=(k, n))
 
     def test_agresti_approval_surveys_literature_example(self):
         from bench.stats import mcnemar
@@ -332,6 +343,42 @@ class CompareTests(unittest.TestCase):
             proc = self.compare(*paths)
             self.assertEqual(proc.returncode, 2)
             self.assertIn(message, proc.stderr)
+
+    def test_primary_seed_marks_the_claim_rows_and_everything_else_is_sensitivity(self):
+        rows = [result(str(i), 'pass', seed) for seed in (1, 2) for i in range(8)]
+        a = self.write_run('A', [{'type': 'manifest', 'sampling_seeds': [2, 1], 'suite': 's'}, *rows])
+        b = self.write_run('B', [dict(row, score={'status': 'wrong_answer'}) for row in rows])
+        by_key = {(r['analysis'], r['sampling_seed']): r for r in self.load_comparison(a, b)}
+        self.assertEqual(by_key['seed', 2]['role'], 'claim')  # first manifest seed of the first file
+        self.assertEqual({k: r['role'] for k, r in by_key.items() if k != ('seed', 2)},
+                         {('seed', 1): 'sensitivity', ('majority', None): 'sensitivity',
+                          ('mean', None): 'sensitivity'})
+        proc = subprocess.run([sys.executable, '-B', '-m', 'bench', 'compare', '--primary-seed', '1',
+                               str(a), str(b)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('[seed 1 CLAIM]', proc.stdout)
+        self.assertIn('[seed 2 sensitivity]', proc.stdout)
+        proc = subprocess.run([sys.executable, '-B', '-m', 'bench', 'compare', '--primary-seed', '9',
+                               str(a), str(b)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn('not a sampling seed', proc.stderr)
+
+    def test_unevaluable_pairs_are_flagged_in_json_and_crashed_runs_warn(self):
+        manifest = {'type': 'manifest', 'task_ids': ['x', 'y', 'z'], 'suite': 's', 'repeat': 1,
+                    'sampling_seeds': [42]}
+        crashed = self.write_run('A', [manifest, result('x', 'pass')])  # no stop row: a crash
+        excluded = self.write_run('B', [dict(manifest), *[result(t, 'infra_error') for t in 'xyz']])
+        proc = self.compare(crashed, excluded)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)[0]['unevaluable'])
+        self.assertIn('2 planned attempts have no result and no recorded stop', proc.stderr)
+        stopped = self.write_run('C', [manifest, result('x', 'pass'), {'type': 'stop', 'reason': 'time_budget'}])
+        self.assertNotIn('no recorded stop', self.compare(stopped, excluded).stderr)
+
+    def test_runs_without_a_manifest_suite_warn(self):
+        a = self.write_run('A', [result('x', 'pass')])
+        b = self.write_run('B', [result('x', 'wrong_answer')])
+        self.assertIn('no manifest suite', self.compare(a, b).stderr)
 
     def test_runs_with_no_shared_sampling_seed_are_an_error(self):
         a = self.write_run('A', [result('x', 'pass', 42)])

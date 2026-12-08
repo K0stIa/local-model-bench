@@ -151,7 +151,10 @@ The command scores `score.status` and legacy fields using the primary scoring
 rules above. It counts a planned attempt with a missing result and no recorded
 cause as FAIL. It excludes attempts left unrun after a recorded infrastructure
 or run-budget stop: the model did not fail those tasks, the harness stopped
-before it could try them. A run that spends the whole `--budget` therefore
+before it could try them. This is a rule of `compare`, added in WOR-297, and
+not part of the WOR-289 scoring list above: a model that exhausts a shared,
+order-dependent time budget is not scored as failing the tasks it never saw.
+Confirm it before relying on a budget-stopped run. A run that spends the whole `--budget` therefore
 shows a large `dropped` count and the `underpowered / incomplete` flag instead
 of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
@@ -175,11 +178,25 @@ descriptive: it has no counts, p-value or verdict, because the majority test
 can point the other way. Holm runs separately across all model pairs for each
 seed and for the majority summary.
 
+With an even number of attempts a tie is FAIL, so with two seeds the majority
+result means "passes on both". `Δ` for per-seed rows with repeats and for the
+majority row is a difference of majority-vote pass rates, not of raw pass
+rates; only the `mean` row averages raw pass fractions.
+
+Every pair gets one row per seed plus the majority row, and Holm corrects only
+across pairs. To stop anyone picking the seed that came out significant,
+`--primary-seed N` (default: the first run's first manifest sampling seed,
+else 42) marks that seed's rows `CLAIM` (`role: "claim"` in JSON); all other
+rows are `sensitivity`. Only the claim rows support the protocol's claim.
+
 Two files with no sampling seed in common cannot be paired and are an error.
 `compare` warns on stderr when two manifests plan different task sets or use
 different protocols; check `dropped` before trusting such a comparison. An
 unknown `score.status` is an error, and a legacy `"error": null` is not a
-runner error.
+runner error. `unevaluable` marks pairs with no retained task in the JSON
+output. `compare` warns when a file has planned attempts with no result and no
+recorded stop: a run killed halfway is scored FAIL for those attempts, not
+excluded. It also warns when a file has no manifest suite.
 The protocol's claim uses the designated primary seed with one outcome per
 task. The other seed results and summaries describe sensitivity to sampling.
 

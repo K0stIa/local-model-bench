@@ -47,20 +47,23 @@ def _compare(args):
         args.error('compare requires at least two JSONL files')
     try:
         runs = [read_run(path) for path in args.paths]
-        comparisons = compare_runs(runs)
+        comparisons = compare_runs(runs, args.primary_seed)
     except (OSError, ValueError) as exc:
         args.error(str(exc))
     for warning in comparability_warnings(runs):
         print(f'warning: {warning}', file=sys.stderr)
 
     if args.json:
+        bases = {'majority': 'task_majority_over_seeds', 'seed': 'task_majority_over_repeats'}
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
-                               test_basis='task_majority' if row.p is not None else None)
+                               unevaluable=row.unevaluable, test_basis=bases.get(row.analysis))
                           for row in comparisons], indent=2))
         return
 
     for row in comparisons:
         label = f'seed {row.sampling_seed}' if row.sampling_seed is not None else row.analysis
+        label += ' CLAIM' if row.role == 'claim' else ''
+        label += ' sensitivity' if row.role == 'sensitivity' and row.analysis != 'mean' else ''
         if row.analysis == 'mean':
             label = 'mean Δ, descriptive'
         delta = f'{row.delta_pp:+.2f} pp' if row.delta_pp is not None else 'n/a'
@@ -130,6 +133,9 @@ def _parse_args(argv=None):
     compare.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL',
                          help='Two or more result files from the same suite')
     compare.add_argument('--json', action='store_true', help='Print comparisons as JSON')
+    compare.add_argument('--primary-seed', type=int, default=None,
+                         help='Sampling seed whose rows are marked CLAIM (default: the first run\'s '
+                              'first manifest seed, else 42)')
     args = parser.parse_args(argv)
     args.error = parser.error
     return args

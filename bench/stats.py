@@ -60,6 +60,8 @@ class Run:
     attempts: dict[Attempt, Outcome]
     planned_tasks: frozenset[str] = frozenset()
     protocol: str | None = None
+    first_seed: int | None = None  # first entry of the manifest's sampling_seeds, if any
+    unrecorded: int = 0  # planned attempts with no result and no recorded stop (scored FAIL)
 
     @property
     def seeds(self) -> set[int]:
@@ -79,6 +81,11 @@ class Comparison:
     retained: int
     dropped: int
     p_holm: float | None = 1.0
+    role: str = 'sensitivity'  # 'claim' for the primary seed, otherwise 'sensitivity'
+
+    @property
+    def unevaluable(self) -> bool:
+        return not self.retained
 
     @property
     def verdict(self) -> str:
@@ -123,6 +130,7 @@ def read_run(path: Path) -> Run:
     attempts: dict[Attempt, Outcome] = {}
     planned_seeds: dict[tuple[str, int], set[int]] = {}
     missing_outcome: Outcome = False
+    unrecorded = 0
     with path.open(encoding='utf-8') as handle:
         for number, line in enumerate(handle, 1):
             if not line.strip():
@@ -183,6 +191,8 @@ def read_run(path: Path) -> Run:
         else:
             planned = ()
         for key in planned:
+            if key not in attempts:
+                unrecorded += missing_outcome is False
             attempts.setdefault(key, missing_outcome)
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError(f'{path}: invalid manifest: {exc}') from exc
@@ -190,7 +200,8 @@ def read_run(path: Path) -> Run:
     if suite is not None and not isinstance(suite, str):
         raise ValueError(f'{path}: expected a suite name in the manifest')
     return Run(path, suite, attempts, planned_tasks=frozenset(manifest.get('task_ids') or ()),
-               protocol=manifest.get('protocol'))
+               protocol=manifest.get('protocol'), unrecorded=unrecorded,
+               first_seed=(_manifest_seeds(manifest, ())[:1] or [None])[0])
 
 
 def pair_tasks(a: Run, b: Run) -> dict[int, PairedTasks]:
@@ -237,8 +248,19 @@ def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
                       mcnemar(a_only, b_only), delta, retained, total - retained)
 
 
-def compare_runs(runs: list[Run]) -> list[Comparison]:
-    """Compare all unordered run pairs, applying Holm within each analysis."""
+def default_primary_seed(runs: list[Run]) -> int | None:
+    """The first manifest sampling seed of the first run, else 42 if present, else the smallest."""
+    seeds = set().union(*(run.seeds for run in runs))
+    if runs[0].first_seed in seeds:
+        return runs[0].first_seed
+    return DEFAULT_SAMPLING_SEED if DEFAULT_SAMPLING_SEED in seeds else min(seeds, default=None)
+
+
+def compare_runs(runs: list[Run], primary_seed: int | None = None) -> list[Comparison]:
+    """Compare all unordered run pairs, applying Holm within each analysis.
+
+    Only the primary seed's rows are marked `claim`; every other row is `sensitivity`.
+    """
     if len(runs) < 2:
         raise ValueError('compare requires at least two JSONL files')
     if len({run.suite for run in runs if run.suite is not None}) > 1:
@@ -263,8 +285,15 @@ def compare_runs(runs: list[Run]) -> list[Comparison]:
             tasks = by_seed.get(seed, {}) if analysis == 'seed' else aggregate
             family.append(_compare_tasks(a, b, analysis, seed, tasks, total))
 
+    if primary_seed is None:
+        primary_seed = default_primary_seed(runs)
+    elif primary_seed not in seeds:
+        raise ValueError(f'--primary-seed {primary_seed} is not a sampling seed of any run ({seeds})')
     comparisons = []
-    for family in families.values():
+    for (analysis, seed), family in families.items():
+        if analysis == 'seed' and seed == primary_seed:
+            for comparison in family:
+                comparison.role = 'claim'
         if family and family[0].p is None:
             comparisons.extend(family)
             continue
@@ -277,6 +306,12 @@ def compare_runs(runs: list[Run]) -> list[Comparison]:
 def comparability_warnings(runs: list[Run]) -> list[str]:
     """Describe differences that make a pairing suspect (different tasks or protocols)."""
     warnings = []
+    for run in runs:
+        if run.unrecorded:
+            warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '
+                            'recorded stop (a crashed run?); scored FAIL')
+        if run.suite is None:
+            warnings.append(f'{run.path}: no manifest suite, so the suites cannot be checked')
     for a, b in combinations(runs, 2):
         if a.planned_tasks and b.planned_tasks and a.planned_tasks != b.planned_tasks:
             warnings.append(f'{a.path} and {b.path} planned different task sets '
