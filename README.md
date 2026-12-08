@@ -125,7 +125,9 @@ Coding correctness is separate from Markdown/JSON formatting. Agent functional s
 
 ## Validation
 
-Model-free checks cover unit tests, sandbox home/network/timeout probes, all 164 canonical HumanEval solutions and 9 custom references. Candidate inference runs are separate and produce local JSONL results.
+Model-free checks cover unit tests, sandbox home/network/timeout probes, 164 canonical HumanEval solutions, all HumanEval+ canonical solutions with the documented HumanEval/32 exception, and 9 custom references.
+
+HumanEval+ gives reference generation and candidate grading separate sandbox budgets. The reference cache lives in the ignored `.cache/humanevalplus/` directory. Set `BENCH_HUMANEVALPLUS_CACHE_DIR` to override it. See the [cache format and historical replay procedure](docs/PUBLIC_BENCHMARKS.md#humaneval-reference-cache).
 
 ## Licenses
 

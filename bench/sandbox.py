@@ -4,8 +4,29 @@ This is a local defense-in-depth test sandbox, not a VM or a claim that an
 unpatched host kernel is safe against arbitrary hostile machine code.
 """
 import os, pathlib, resource, shutil, signal, subprocess, tempfile, time, secrets, sysconfig, functools
+from selectors import DefaultSelector, EVENT_READ
 
 from .status import KILL_CODES, Status, execution_status
+
+# The trusted HumanEval+ reference uses stdout to return compressed data.
+# Normal grading keeps its existing file-backed stdout and limits.
+REFERENCE_CAPTURE_LIMIT = 64 * 1024**2
+
+
+def _read_reference_stdout(pipe, output, deadline):
+    with DefaultSelector() as selector:
+        selector.register(pipe, EVENT_READ)
+        while selector.select(max(0, deadline - time.monotonic())):
+            chunk = os.read(pipe.fileno(), 65536)
+            if not chunk:
+                return
+            output.extend(chunk)
+            if len(output) > REFERENCE_CAPTURE_LIMIT:
+                raise ValueError('reference output exceeds capture limit')
+            if time.monotonic() >= deadline:
+                break
+    raise subprocess.TimeoutExpired('reference output', 0)
+
 
 def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_CPU,(cpu_seconds,cpu_seconds))
@@ -14,7 +35,8 @@ def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
-def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready=None):
+def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready=None,
+            capture_reference=False):
     """Execute code and report the outcome, including any reference setup failure."""
     if type(memory_mib) is not int or not 128 <= memory_mib <= 1024:
         raise ValueError("Memory limit must be an integer from 128 to 1024 MiB")
@@ -39,27 +61,52 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
                     '--setenv','LD_LIBRARY_PATH',':'.join('/usr/lib/'+sysconfig.get_config_var('MULTIARCH')+'/'+x for x in ('blas','lapack')),
                     '/usr/bin/python3','-I','-B','/work/candidate.py']
         start=time.monotonic(); timed_out=False
+        captured = bytearray() if capture_reference else None
+        capture_error = None
         with open(p/'stdout','wb') as out,open(p/'stderr','wb') as err:
-            proc=subprocess.Popen(command,stdout=out,stderr=err,preexec_fn=functools.partial(_limits,cpu_seconds,memory_mib),start_new_session=True)
-            try: proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out=True
-                os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+            proc=subprocess.Popen(command,stdout=subprocess.PIPE if capture_reference else out,stderr=err,preexec_fn=functools.partial(_limits,cpu_seconds,memory_mib),start_new_session=True)
+            try:
+                if capture_reference:
+                    _read_reference_stdout(proc.stdout, captured, start + timeout)
+                proc.wait(timeout=max(0, start + timeout - time.monotonic()) if capture_reference else timeout)
+            except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
+                timed_out = isinstance(exc, subprocess.TimeoutExpired)
+                if not timed_out:
+                    if not capture_reference:
+                        raise
+                    capture_error = str(exc)
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            finally:
+                if capture_reference:
+                    proc.stdout.close()
         stderr=(p/'stderr').read_bytes()[-16000:].decode(errors='replace')
-        stdout=(p/'stdout').read_text(errors='replace')
+        if capture_reference:
+            stdout = captured[:16000].decode(errors='replace')
+            has_marker = marker.encode() in captured
+        else:
+            stdout = (p/'stdout').read_text(errors='replace')
+            has_marker = marker in stdout
         result = {'returncode': proc.returncode, 'timeout': timed_out,
                   'wall_s': round(time.monotonic()-start, 4),
                   'cpu_limit_s': cpu_seconds,
                   'stdout': stdout[:16000], 'stderr': stderr}
         if reference_ready is not None:
             result['reference_ready'] = reference_ready in stdout.splitlines()
-        if started not in stdout:
+        if capture_reference:
+            result['captured_stdout'] = captured
+        if capture_error is not None:
+            result.update(status=Status.INFRA_ERROR, status_reason='reference_failed', stderr=capture_error)
+        elif started not in stdout:
             result.update(status=Status.INFRA_ERROR, status_reason='sandbox_not_started')
         elif result.get('reference_ready') is False:
             result.update(status=Status.INFRA_ERROR, status_reason='reference_not_ready')
         else:
             result['status'] = execution_status(
-                passed=proc.returncode == 0 and marker in stdout,
+                passed=proc.returncode == 0 and has_marker,
                 returncode=proc.returncode, timeout=timed_out, stderr=stderr,
                 wall_s=result['wall_s'], cpu_limit_s=cpu_seconds,
             )

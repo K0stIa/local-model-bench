@@ -256,3 +256,26 @@ class SamplingSeedTests(unittest.TestCase):
             trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
             legacy = summarize_expanded.audit(self.directory)
             self.assertEqual(legacy['models']['fixture-model']['suites']['bfcl']['attempted'], 100)
+
+    def test_overnight_flags_and_score_fields_work_for_all_suites_and_export(self):
+        def grade_fixture(task, message):
+            score = {'status': 'wrong_answer', 'functional_pass': False, 'strict_pass': False}
+            if task['kind'] == 'humanevalplus':
+                row = task['source']
+                score.update(input_cases=len(row['base_input']) + len(row['plus_input']),
+                             reference_cache_key='f' * 64)
+            return score
+
+        with (patch('bench.client.OPENER.open', side_effect=self.open_endpoint),
+              patch('bench.__main__._preflight', return_value={}),
+              patch('bench.__main__.grade', side_effect=grade_fixture)):
+            for suite, count in summarize_expanded.SUITES.items():
+                output = self.directory / 'fixture-model' / f'full-{suite}.jsonl'
+                self.run_benchmark('--seed', '42', suite=suite, limit=count, output=output)
+                report = json.loads(self.invoke('report', str(output)))
+                self.assertEqual(report['attempted'], count)
+                self.assertEqual(report['wrong_answer'], count)
+        with patch.object(summarize_expanded, 'MODELS', ('fixture-model',)):
+            results = summarize_expanded.audit(self.directory)['models']['fixture-model']['suites']
+        self.assertEqual({suite: row['attempted'] for suite, row in results.items()}, summarize_expanded.SUITES)
+        self.assertEqual(len(self.requests), sum(summarize_expanded.SUITES.values()))
