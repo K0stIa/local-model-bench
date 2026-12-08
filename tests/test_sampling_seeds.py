@@ -1,0 +1,235 @@
+import contextlib
+import hashlib
+import io
+import itertools
+import json
+import pathlib
+import tempfile
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+from bench.__main__ import main
+from scripts import summarize_expanded
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ENDPOINT = 'http://127.0.0.1:18081/v1'
+CONTROL = ROOT / 'profiles/twil-nonthinking-2048.json'
+SAMPLED = ROOT / 'profiles/sampled-t07.json'
+
+
+class SamplingSeedTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = pathlib.Path(temp.name)
+        self.output = self.directory / 'result.jsonl'
+        self.runtime = self.directory / 'runtime-manifest.json'
+        self.runtime.write_text('{"model_file": "fixture.gguf"}')
+        self.requests = []
+
+    def open_endpoint(self, request, timeout):
+        if request == ENDPOINT.removesuffix('/v1') + '/running':
+            return io.BytesIO(b'{}')
+        if request == ENDPOINT.removesuffix('/v1') + '/slots':
+            return io.BytesIO(b'[{"is_processing": false}]')
+        self.assertEqual(request.full_url, ENDPOINT + '/chat/completions')
+        self.requests.append(request.data)
+        return io.BytesIO(
+            b'{"model": "fixture.gguf", "timings": {"predicted_per_second": 1},'
+            b'"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": ""}}]}'
+        )
+
+    def invoke(self, *args):
+        stdout = io.StringIO()
+        with patch('sys.argv', ['bench', *args]), contextlib.redirect_stdout(stdout):
+            main()
+        return stdout.getvalue()
+
+    def run_benchmark(self, *args, profile=CONTROL, suite='bfcl', limit=20, output=None):
+        if output is None:
+            output = self.output
+        return self.invoke(
+            'run', '--endpoint', ENDPOINT, '--model', 'fixture-model', '--suite', suite,
+            '--limit', str(limit), '--profile', str(profile), '--runtime-manifest',
+            str(self.runtime), '--timeout', '180', '--budget', '14400', '--output',
+            str(output), *args,
+        )
+
+    def fixture_run(self, *args, **kwargs):
+        output = kwargs.get('output', self.output)
+        with (
+            patch('bench.client.OPENER.open', side_effect=self.open_endpoint),
+            patch('bench.__main__._preflight'),
+            patch('bench.__main__.grade', return_value={
+                'functional_pass': False, 'strict_pass': False, 'status': 'wrong_answer',
+            }),
+        ):
+            self.run_benchmark(*args, **kwargs)
+        return [json.loads(line) for line in output.read_text().splitlines()]
+
+    def test_20_cases_send_three_sampling_seeds_with_unique_attempt_keys(self):
+        rows = self.fixture_run(
+            '--selection-seed', '19', '--sampling-seeds', '1,2,3', '--repeat', '2', profile=SAMPLED,
+        )
+        manifest, *results = rows
+        self.assertEqual(manifest['selection_seed'], 19)
+        self.assertEqual(manifest['sampling_seeds'], [1, 2, 3])
+        self.assertEqual(manifest['repeat'], 2)
+        tasks = manifest['task_ids']
+        self.assertEqual(len(set(tasks)), 20)
+        self.assertEqual(len(results), 120)
+        keys = {(row['task'], row['sampling_seed'], row['repeat']) for row in results}
+        self.assertEqual(keys, set(itertools.product(tasks, [1, 2, 3], range(2))))
+        self.assertEqual(len({(r['task'], r['sampling_seed']) for r in results if r['repeat'] == 0}), 60)
+        self.assertEqual(len(self.requests), len(results))
+        for raw, row in zip(self.requests, results, strict=True):
+            body = json.loads(raw)
+            self.assertEqual(body, row['request'])
+            self.assertEqual(body['seed'], row['sampling_seed'])
+            self.assertEqual((body['temperature'], body['top_p'], body['top_k']), (0.7, 0.95, 40))
+
+    def test_dry_run_shows_tasks_times_sampling_seeds_times_repeats_without_network_or_output(self):
+        with patch('bench.client.OPENER.open', side_effect=AssertionError('Unexpected request')):
+            plan = json.loads(self.run_benchmark(
+                '--selection-seed', '19', '--sampling-seeds', '3,1,0', '--repeat', '2', '--dry-run',
+            ))
+            changed_sampling = json.loads(self.run_benchmark(
+                '--selection-seed', '19', '--sampling-seeds', '5', '--dry-run',
+            ))
+            changed_selection = json.loads(self.run_benchmark(
+                '--selection-seed', '20', '--sampling-seeds', '3,1,0', '--dry-run',
+            ))
+        self.assertEqual(len(plan['tasks']), 20)
+        self.assertEqual(plan['selection_seed'], 19)
+        self.assertEqual(plan['sampling_seeds'], [3, 1, 0])
+        self.assertEqual(plan['repeat'], 2)
+        self.assertEqual(plan['attempts'], 120)
+        self.assertEqual(changed_sampling['tasks'], plan['tasks'])
+        self.assertEqual(changed_selection['sampling_seeds'], plan['sampling_seeds'])
+        self.assertNotEqual(set(changed_selection['tasks']), set(plan['tasks']))
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_sampling_seed_lists_are_rejected_before_running(self):
+        for seeds in ('', '1,', ',1', '1,,3', 'a', '1.5', '1, 01'):
+            with self.subTest(seeds=seeds), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    self.run_benchmark('--sampling-seeds', seeds, '--dry-run')
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('argument --sampling-seeds', stderr.getvalue())
+        self.assertFalse(self.output.exists())
+
+    def test_same_sampling_seeds_at_temperature_zero_reproduce_request_bytes(self):
+        args = ('--selection-seed', '0', '--sampling-seeds', '0,7,11', '--repeat', '2')
+        first = self.fixture_run(*args, limit=3)
+        first_requests = self.requests[:]
+        self.requests.clear()
+        second = self.fixture_run(*args, limit=3, output=self.directory / 'rerun.jsonl')
+        self.assertEqual(len(first_requests), 18)
+        self.assertEqual(first_requests, self.requests)
+        self.assertEqual(
+            [json.dumps(row['request']).encode() for row in first[1:]],
+            [json.dumps(row['request']).encode() for row in second[1:]],
+        )
+        self.assertEqual({row['request']['seed'] for row in second[1:]}, {0, 7, 11})
+        self.assertTrue(all(row['request']['temperature'] == 0 for row in second[1:]))
+
+    def test_legacy_seed_42_matches_origin_main_overnight_task_order_and_request_bytes(self):
+        rows = self.fixture_run('--seed', '42', suite='humanevalplus', limit=164)
+        task_ids = rows[0]['task_ids']
+        self.assertEqual([row['task'] for row in rows[1:]], task_ids)
+        self.assertEqual(len(self.requests), 164)
+        # Recorded at the worktree base (faad755) with the same mocked endpoint and arguments.
+        self.assertEqual(
+            hashlib.sha256(json.dumps(task_ids).encode()).hexdigest(),
+            '0e7df0a9b14e1b7e91974cd89319a8ef9baf6c6c61f71ff7f600701a90806982',
+        )
+        self.assertEqual(
+            hashlib.sha256(b'\n'.join(self.requests)).hexdigest(),
+            'd5a4fcbfe5b7a206aef171e23173f85e791415352df23683adfb3cdd7aab4c09',
+        )
+        self.assertEqual(rows[0]['seed'], 42)
+        self.assertEqual(rows[0]['selection_seed'], 42)
+        self.assertEqual(rows[0]['sampling_seeds'], [42])
+        self.assertEqual({row['sampling_seed'] for row in rows[1:]}, {42})
+        self.assertEqual(json.loads(self.invoke('report', str(self.output)))['attempted'], 164)
+
+    def test_seed_defaults_and_legacy_alias_precedence(self):
+        profile = self.directory / 'profile.json'
+        profile.write_text('{"temperature": 0, "seed": 17}')
+        for flags, expected in (
+            ((), (42, [17])),
+            (('--seed', '0'), (0, [17])),
+            (('--selection-seed', '0'), (0, [17])),
+            (('--sampling-seeds', '0'), (42, [0])),
+            (('--sampling-seeds=-1,2',), (42, [-1, 2])),
+            (('--seed', '8', '--selection-seed', '0'), (0, [8])),
+            (('--seed', '8', '--sampling-seeds', '0'), (8, [0])),
+            (('--seed', '8', '--selection-seed', '0', '--sampling-seeds', '2'), (0, [2])),
+        ):
+            with self.subTest(flags=flags):
+                plan = json.loads(
+                    self.run_benchmark('--dry-run', *flags, profile=profile, limit=1)
+                )
+                self.assertEqual((plan['selection_seed'], plan['sampling_seeds']), expected)
+        manifest, row = self.fixture_run('--seed', '0', profile=profile, limit=1)
+        self.assertEqual(manifest['selection_seed'], 0)
+        self.assertEqual(row['sampling_seed'], 17)
+        self.assertEqual(json.loads(self.requests[0])['seed'], 17)
+        profile.write_text('{}')
+        plan = json.loads(self.run_benchmark('--dry-run', '--seed', '5', profile=profile, limit=1))
+        self.assertEqual((plan['selection_seed'], plan['sampling_seeds']), (5, [42]))
+
+    def test_run_help_deprecates_legacy_seed(self):
+        stdout = io.StringIO()
+        with patch('sys.argv', ['bench', 'run', '--help']), contextlib.redirect_stdout(stdout):
+            with self.assertRaises(SystemExit) as help_exit:
+                main()
+        self.assertEqual(help_exit.exception.code, 0)
+        self.assertIn('--seed SEED', stdout.getvalue())
+        self.assertIn('deprecated', stdout.getvalue())
+
+    def test_transport_error_result_keeps_sampling_seed(self):
+        def unavailable(request, timeout):
+            if isinstance(request, str):
+                return self.open_endpoint(request, timeout)
+            raise urllib.error.URLError('synthetic transport failure')
+
+        with patch('bench.client.OPENER.open', side_effect=unavailable):
+            self.run_benchmark('--sampling-seeds', '7,8', limit=1)
+        manifest, failed, stop = map(json.loads, self.output.read_text().splitlines())
+        self.assertEqual(manifest['sampling_seeds'], [7, 8])
+        self.assertEqual(failed['type'], 'result')
+        self.assertEqual(failed['sampling_seed'], 7)
+        self.assertEqual(failed['request']['seed'], 7)
+        self.assertIn('error', failed)
+        self.assertEqual(stop['reason'], 'error_requires_inspection')
+
+    def test_published_audit_accepts_legacy_cli_output_and_keeps_strict_checks(self):
+        trace = self.directory / 'fixture-model' / 'full-bfcl.jsonl'
+        rows = self.fixture_run('--seed', '42', limit=100, output=trace)
+        with patch.object(summarize_expanded, 'MODELS', ('fixture-model',)), patch.object(
+            summarize_expanded, 'SUITES', {'bfcl': 100},
+        ):
+            audited = summarize_expanded.audit(self.directory)
+            self.assertEqual(audited['models']['fixture-model']['suites']['bfcl']['attempted'], 100)
+            for row, key, wrong in (
+                (rows[0], 'seed', 41),
+                (rows[0], 'repeat', 2),
+                (rows[0], 'selection_seed', 41),
+                (rows[0], 'sampling_seeds', [42, 43]),
+                (rows[1], 'sampling_seed', 41),
+                (rows[1]['request'], 'seed', 41),
+            ):
+                with self.subTest(key=key, wrong=wrong), patch.dict(row, {key: wrong}):
+                    trace.write_text(''.join(json.dumps(record) + '\n' for record in rows))
+                    with self.assertRaises(AssertionError):
+                        summarize_expanded.audit(self.directory)
+
+            del rows[0]['selection_seed'], rows[0]['sampling_seeds']
+            for row in rows[1:]:
+                del row['sampling_seed']
+            trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            legacy = summarize_expanded.audit(self.directory)
+            self.assertEqual(legacy['models']['fixture-model']['suites']['bfcl']['attempted'], 100)

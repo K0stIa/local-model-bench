@@ -48,6 +48,8 @@ def audit(root):
                 manifest = rows[0]
                 assert manifest['type'] == 'manifest'
                 assert manifest['seed'] == 42 and manifest['repeat'] == 1
+                assert manifest.get('selection_seed', 42) == 42
+                assert manifest.get('sampling_seeds', [42]) == [42]
                 runtime, profile = manifest['runtime_manifest'], manifest['profile']
                 expected_profile = ({'temperature': 0, 'seed': 42, 'max_tokens': 4096, 'reasoning_effort': 'low'}
                                     if name == 'gptoss20' else {'temperature': 0, 'seed': 42, 'max_tokens': 2048, 'chat_template_kwargs': {'enable_thinking': False}})
@@ -55,6 +57,7 @@ def audit(root):
                 part = [r for r in rows if r.get('type') == 'result']
                 for row in part:
                     assert row['repeat'] == 0 and 'error' not in row
+                    assert row.get('sampling_seed', 42) == 42
                     assert row['request'] == build_body(name, tasks[row['task']], profile)
                     assert pathlib.Path(row['response']['model']).name == runtime['model_file']
                     score = row['score']
