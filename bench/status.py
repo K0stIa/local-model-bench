@@ -57,11 +57,14 @@ def _python_error_status(stderr, *, require_traceback=False):
 
 
 # RLIMIT_CPU is set with soft == hard, so the kernel kills with SIGKILL.
-# The candidate is single-threaded (BLAS/OpenMP threads pinned to 1), so its
-# CPU time cannot exceed its wall time: a SIGKILL that arrives only after the
-# wall time reached the CPU budget (minus this tolerance) is attributed to the
-# CPU limit. A faster SIGKILL keeps the cause `unknown`.
-CPU_LIMIT_TOLERANCE_S = 0.5
+# The sandboxed process cannot create threads or processes (RLIMIT_NPROC=0),
+# and wall_s starts before Popen, so its CPU time cannot exceed wall_s. A
+# SIGKILL that arrives only after wall_s reached the CPU budget is attributed
+# to the CPU limit. A faster SIGKILL keeps the cause `unknown`.
+#
+# Legacy HumanEval+ rows (identified by `input_cases`) predate `cpu_limit_s`;
+# that grader has always run with a fixed 60 s CPU limit.
+HUMANEVALPLUS_CPU_LIMIT_S = 60
 
 
 def execution_status(*, passed, returncode, timeout, stderr, wall_s=None, cpu_limit_s=None):
@@ -75,7 +78,7 @@ def execution_status(*, passed, returncode, timeout, stderr, wall_s=None, cpu_li
     if returncode in KILL_CODES:
         if _python_error_status(stderr, require_traceback=True) == Status.OOM:
             return Status.OOM
-        if wall_s is not None and cpu_limit_s and wall_s >= cpu_limit_s - CPU_LIMIT_TOLERANCE_S:
+        if wall_s is not None and cpu_limit_s and wall_s >= cpu_limit_s:
             return Status.TIMEOUT_CPU
         return Status.UNKNOWN
     # Old traces may retain the exit code but omit stderr.
@@ -101,9 +104,12 @@ def result_status(row):
     if score.get('functional_pass'):
         return Status.PASS
     execution = score.get('execution', {})
+    cpu_limit_s = execution.get('cpu_limit_s')
+    if cpu_limit_s is None and 'input_cases' in score:
+        cpu_limit_s = HUMANEVALPLUS_CPU_LIMIT_S
     return execution_status(passed=False, returncode=execution.get('returncode'),
                             timeout=execution.get('timeout'), stderr=execution.get('stderr'),
-                            wall_s=execution.get('wall_s'), cpu_limit_s=execution.get('cpu_limit_s'))
+                            wall_s=execution.get('wall_s'), cpu_limit_s=cpu_limit_s)
 
 
 def status_metrics(rows):

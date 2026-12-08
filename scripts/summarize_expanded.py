@@ -33,7 +33,9 @@ def validate_coverage(rows, expected):
     ids = [r['task'] for r in rows]
     if len(ids) != len(set(ids)) or set(ids) != set(expected):
         raise ValueError('Incomplete or duplicate task coverage')
-    if any('error' in r and r.get('score', {}).get('status') != Status.INFRA_ERROR for r in rows):
+    # Publication gate: any runner/transport error, including a recorded
+    # infra_error, needs separate inspection before an aggregate is exported.
+    if any('error' in r for r in rows):
         raise ValueError('Transport errors require separate inspection')
 
 

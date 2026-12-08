@@ -142,6 +142,22 @@ class CpuEvidenceAndTracebackTests(unittest.TestCase):
                                        'wall_s': 60.0352, 'cpu_limit_s': 60}}}
         self.assertEqual(result_status(row), 'timeout_cpu')
 
+    def test_legacy_humanevalplus_163_kills_from_public_20261107(self):
+        # returncode/wall_s as recorded in results/public-20261107/SUMMARY.json
+        # (gemma26, laguna, qwen27, gemma12); legacy rows have no cpu_limit_s.
+        for wall_s in (60.0877, 60.0361, 60.0352, 60.0324):
+            row = {'task': 'HumanEval/163',
+                   'score': {'functional_pass': False, 'strict_pass': False, 'input_cases': 1000,
+                             'execution': {'returncode': 137, 'timeout': False, 'stderr': '',
+                                           'wall_s': wall_s}}}
+            with self.subTest(wall_s=wall_s):
+                self.assertEqual(result_status(row), 'timeout_cpu')
+
+    def test_legacy_kill_without_limit_evidence_stays_unknown(self):
+        row = {'score': {'functional_pass': False,
+                         'execution': {'returncode': 137, 'timeout': False, 'stderr': '', 'wall_s': 60.1}}}
+        self.assertEqual(result_status(row), 'unknown')
+
 
 class HumanEvalPlusStatusTests(unittest.TestCase):
     task = {'source': {'entry_point': 'f', 'atol': 0, 'base_input': [[0]],
@@ -204,9 +220,15 @@ class LiveSandboxStatusTests(unittest.TestCase):
         result = execute('while True: pass', timeout=6, cpu_seconds=1)
         self.assertFalse(result['timeout'])
         self.assertIn(result['returncode'], (137, -signal.SIGKILL))
-        self.assertGreaterEqual(result['wall_s'], 0.5)
+        self.assertGreaterEqual(result['wall_s'], 1)
         self.assertEqual(result['status'], 'timeout_cpu')
         self.assertEqual(result['status_reason'], 'cpu_limit_reached')
+
+    def test_immediate_sigkill_is_unknown(self):
+        result = execute('import os, signal\nos.kill(os.getpid(), signal.SIGKILL)', timeout=6, cpu_seconds=5)
+        self.assertIn(result['returncode'], (137, -signal.SIGKILL))
+        self.assertEqual(result['status'], 'unknown')
+        self.assertEqual(result['status_reason'], 'ambiguous_sigkill')
 
     def test_wrong_answer_when_stderr_head_is_truncated(self):
         source = 'import sys\nsys.stderr.write("x" * 20000 + "\\n")\nassert False'

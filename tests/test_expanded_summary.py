@@ -61,18 +61,28 @@ class CoverageTests(unittest.TestCase):
                         if task['id'] == 'HumanEval/163' and name == 'fixture-a':
                             score.update(functional_pass=False, strict_pass=False, status='unknown',
                                          execution={'returncode': 137, 'timeout': False, 'wall_s': 1})
-                        if task['id'] == 'HumanEval/0' and name == 'fixture-a':
-                            row.pop('response')
-                            row.pop('finish_reason')
+                        if task['id'] == 'HumanEval/0' and name == 'fixture-b':
                             row['error'] = 'private transport details'
                             row['score'] = {'functional_pass': False, 'strict_pass': False,
                                             'status': 'infra_error'}
+                        if task['id'] == 'HumanEval/0' and name == 'fixture-a':
+                            score.update(functional_pass=False, strict_pass=False)
+                            score['execution'] = {'returncode': 137, 'timeout': False,
+                                                  'wall_s': 60.0352}
                         rows.append(row)
                     path = root / name / f'full-{suite}.jsonl'
                     path.write_text('\n'.join(map(json.dumps, rows)) + '\n')
             with (patch.object(module, 'MODELS', models),
                   patch.object(module, 'SUITES', {suite: len(tasks) for suite, tasks in fixture_suites.items()}),
                   patch.object(module, 'load_suite', side_effect=fixture_suites.__getitem__)):
+                with self.assertRaisesRegex(ValueError, 'Transport errors'):
+                    module.audit(root)
+                rows = (root / 'fixture-b' / 'full-humanevalplus.jsonl').read_text().splitlines()
+                fixed = [json.loads(line) for line in rows]
+                fixed[-1].pop('error')
+                fixed[-1]['score'] = {'functional_pass': True, 'strict_pass': True, 'input_cases': 1}
+                (root / 'fixture-b' / 'full-humanevalplus.jsonl').write_text(
+                    '\n'.join(map(json.dumps, fixed)) + '\n')
                 report = module.audit(root)
 
         self.assertNotIn('private transport details', json.dumps(report))
@@ -82,10 +92,12 @@ class CoverageTests(unittest.TestCase):
                 for category in metrics['categories'].values():
                     self.assertEqual(sum(category[status] for status in Status), category['attempted'])
         plus = report['models']['fixture-a']['suites']['humanevalplus']
-        self.assertEqual(plus['failed_task_statuses'], {'HumanEval/163': 'unknown', 'HumanEval/0': 'infra_error'})
-        self.assertEqual(plus['resource_limit_exits'][0]['status'], 'unknown')
+        # Recorded `unknown` is kept; a legacy HumanEval+ kill at the fixed 60 s CPU
+        # limit is attributed to the CPU limit.
+        self.assertEqual(plus['failed_task_statuses'], {'HumanEval/163': 'unknown', 'HumanEval/0': 'timeout_cpu'})
+        self.assertEqual([e['status'] for e in plus['resource_limit_exits']], ['unknown', 'timeout_cpu'])
         self.assertEqual(plus['resource_limit_exits'][0]['returncode'], 137)
-        self.assertEqual(plus['transport_or_runner_errors'], 1)
+        self.assertEqual(plus['transport_or_runner_errors'], 0)
         self.assertEqual(plus['pass_at_1_denominator_with_exclusions'], 1)
         self.assertEqual(plus['pass_at_1_with_exclusions'], 0)
         self.assertEqual(plus['pass_at_1_without_exclusions'], 0)

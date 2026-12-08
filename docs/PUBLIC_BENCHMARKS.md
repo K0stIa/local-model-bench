@@ -40,12 +40,14 @@ The sandbox classifies outcomes in this order.
 3. `SIGXCPU` is `timeout_cpu`. The report accepts both direct signal return codes and
    bubblewrap's `128 + signal` exit codes. For `SIGKILL` (`-9` or `137`), a Python traceback
    with a memory allocation exception records `oom`. `RLIMIT_CPU` is set with soft = hard, so
-   the kernel enforces it with `SIGKILL`. The candidate is single-threaded, so its CPU time
-   cannot exceed its wall time. A kill that arrives once wall time has reached the CPU limit
-   (recorded as `execution.cpu_limit_s`) minus 0.5 s is `timeout_cpu` with reason
-   `cpu_limit_reached`. Any other kill is `unknown` with reason `ambiguous_sigkill`. That
-   includes legacy rows without `cpu_limit_s`. This is an inference: a kill from the kernel
-   OOM killer or another source after that point would also be counted as `timeout_cpu`.
+   the kernel enforces it with `SIGKILL`. The sandboxed process cannot start threads or
+   processes, and the wall timer starts before launch, so CPU time cannot exceed wall time. A
+   kill that arrives once wall time has reached the CPU limit (`execution.cpu_limit_s`) is
+   `timeout_cpu` with reason `cpu_limit_reached`. Any other kill is `unknown` with reason
+   `ambiguous_sigkill`. This is an inference: a kill from the kernel OOM killer or another
+   source after that point would also count as `timeout_cpu`. For HumanEval+, the 60 s CPU
+   budget covers both the reference outputs and the candidate, so a slow reference adds to
+   the candidate's CPU time.
 4. For a Python traceback from exit code 1, `MemoryError` or NumPy's allocation exception is
    `oom`. An `AssertionError` is `wrong_answer`. `SyntaxError`, `IndentationError`, and
    `TabError` are `format_error`. Other candidate failures are `runtime_error`, including
@@ -62,18 +64,24 @@ The CLI report and both aggregate exporters output a count for each status. Coun
 finish reason was `length`, even if their attempt status is `infra_error`.
 
 - `pass_at_1_without_exclusions` divides passes by all attempts.
+- `pass_at_1_without_exclusions` is the headline rate. Sandbox CPU and wall timeouts are
+  almost always caused by the candidate (an infinite loop or a too-slow algorithm). The
+  "with exclusions" rate drops them as well as infrastructure failures, so it is a
+  diagnostic, not a ranking metric. See `docs/STATISTICS.md` (WOR-289) for claim scoring.
 - `pass_at_1_with_exclusions` divides passes by `pass_at_1_denominator_with_exclusions`, which
   omits `infra_error`, `timeout_cpu`, and `timeout_wall`. `oom`, `truncated`, and `unknown`
   stay in the denominator.
 - A zero denominator is reported as JSON `null`. Both rates are fractions from 0 to 1.
 
 Legacy JSONL uses recorded pass flags, truncation, errors, and available execution evidence
-to infer a status. Rows with insufficient evidence count as `unknown`. The expanded
-publication audit requires complete, unique task coverage and rejects legacy transport
-errors that have no explicit status. The expanded export includes `failed_task_statuses`
-and status labels beside recorded resource-limit exits. The historical HumanEval/163
-outcomes need the six stored responses and re-grading under WOR-295 to inspect their
-causes with the new fields. An ambiguous kill can still remain `unknown` after re-grading.
+to infer a status. Rows with insufficient evidence count as `unknown`. Legacy HumanEval+ rows
+(those with `input_cases`) lack `cpu_limit_s`. They use that grader's fixed 60 s CPU limit, so
+the HumanEval/163 exits recorded in `results/public-20261107` (137 at 60.03–60.09 s for
+gemma26, laguna, qwen27 and gemma12) are `timeout_cpu`. The expanded
+publication audit requires complete, unique task coverage and rejects any row with a
+runner or transport error, including recorded `infra_error` rows. The expanded export includes `failed_task_statuses`
+and status labels beside recorded resource-limit exits. Re-grading stored responses
+(WOR-295) is still needed to recover the full stderr/stdout of historical failures.
 
 ## Run procedure
 
