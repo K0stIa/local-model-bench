@@ -110,3 +110,15 @@ class WilsonIntervalTests(unittest.TestCase):
         for confidence in (0, 1, -0.1, 1.1, math.inf, math.nan, True, None, '0.95'):
             with self.subTest(confidence=confidence), self.assertRaises(ValueError):
                 stats.wilson_interval(0, 0, confidence)
+
+
+class AuditorAgreementTests(unittest.TestCase):
+    def test_independent_auditor_matches_bench_stats_on_a_grid(self):
+        from scripts import audit_independent
+
+        for n in range(1, 301):
+            for k in range(n + 1):
+                low, high = stats.wilson_interval(k, n)
+                audited = audit_independent.wilson_95(k, n)
+                self.assertAlmostEqual(low, audited[0], delta=1e-12, msg=(k, n))
+                self.assertAlmostEqual(high, audited[1], delta=1e-12, msg=(k, n))

@@ -3,7 +3,7 @@
 from .stats import wilson_interval
 
 
-WILSON_NOTE = 'Brackets show the 95% Wilson score interval for a proportion over tasks.'
+WILSON_NOTE = 'Brackets show the 95% Wilson score interval for a proportion over tasks; with several seeds or repeats the pooled attempts are treated as independent, so the interval is too narrow.'
 
 
 def wilson_95_bounds(successes, n):

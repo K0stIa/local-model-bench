@@ -110,8 +110,9 @@ command reports discordant counts, p-values, pass-rate differences, and task
 coverage. Add `--json` for machine-readable output. See the
 [pairing and multi-seed rules](docs/STATISTICS.md#compare-result-files).
 
-Each result row includes `score.status`. The report counts each status and gives both
-pass@1 rates with their 95% Wilson score intervals. Add `--format markdown` for a table
+Each result row includes `score.status`. The report counts each status and gives pass@1
+with and without infrastructure errors and confirmed timeouts in the denominator, each with
+its 95% Wilson score interval. Add `--format markdown` for a table
 with cells such as `0.8000 [0.4902; 0.9433]` for a synthetic 8 of 10 passes. See the
 [status definitions and report fields](docs/PUBLIC_BENCHMARKS.md#attempt-statuses).
 
