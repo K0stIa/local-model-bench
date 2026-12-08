@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import zlib
 
@@ -25,6 +26,7 @@ PROTOCOL = 'humanevalplus-full-inputs-chat-differential-v2'
 REFERENCE_READY = 'REFERENCE_READY'
 REFERENCE_PAYLOAD = b'REFERENCE_PAYLOAD '
 CANDIDATE_PAYLOAD = b'CANDIDATE_PAYLOAD '
+CHUNK = re.compile(re.escape(CANDIDATE_PAYLOAD) + rb'([A-Za-z0-9+/=]+)\n')
 UNSUPPORTED = 'UNSUPPORTED'
 JUDGE_VERDICT = 'JUDGE_VERDICT '
 CACHE_FORMAT = 1
@@ -194,17 +196,32 @@ def normalize(value):
 
 
 def _candidate_source(row, serialized_inputs, code):
-    """Runs the candidate on the inputs and only prints its encoded outputs; it never sees expected values."""
-    source = VALUE_CODEC + NORMALIZE + f'''
-import base64, copy, gzip, io
+    """Runs the candidate and streams its encoded outputs; it never sees expected values.
+
+    The compressed output stream is flushed after every input, so a crash or timeout still leaves
+    every earlier output for the judge (a wrong answer before the failure stays `wrong_answer`).
+    """
+    return VALUE_CODEC + NORMALIZE + f'''
+import base64, copy, gzip
 
 inputs = decode({serialized_inputs!r})
 entry = {row['entry_point']!r}
+
+
+class Sink:
+    def write(self, data):
+        if data:
+            print({CANDIDATE_PAYLOAD.decode('ascii')!r} + base64.b64encode(data).decode('ascii'), flush=True)
+        return len(data)
+
+    def flush(self):
+        pass
+
+
 print({REFERENCE_READY!r}, flush=True)
 candidate = {{}}
 exec(compile({code!r}, "candidate", "exec"), candidate)
-packed = io.BytesIO()
-with gzip.GzipFile(fileobj=packed, mode='wb', compresslevel=4, mtime=0) as stream:
+with gzip.GzipFile(fileobj=Sink(), mode='wb', compresslevel=4, mtime=0) as stream:
     for args in inputs:
         out = candidate[entry](*copy.deepcopy(args))
         try:
@@ -212,9 +229,8 @@ with gzip.GzipFile(fileobj=packed, mode='wb', compresslevel=4, mtime=0) as strea
         except Exception:
             line = {UNSUPPORTED!r}
         stream.write(line.encode('ascii') + b'\\n')
-print({CANDIDATE_PAYLOAD.decode('ascii')!r} + base64.b64encode(packed.getvalue()).decode('ascii'))
+        stream.flush()
 '''
-    return source
 
 
 def _find_zero_source(row, serialized_inputs, code):
@@ -237,7 +253,8 @@ def _judge_source(row):
 
     The expected and produced streams arrive as read-only files and are read line by line; a
     candidate line may be at most twice the expected one, so a decompression bomb cannot exhaust
-    the judge.
+    the judge. The produced stream may be a truncated prefix (the candidate crashed or timed out):
+    the verdict is then `prefix` when every produced line matched and `fail` on the first mismatch.
     """
     return VALUE_CODEC + ORACLE + f'''
 import gzip, numpy as np
@@ -246,59 +263,84 @@ atol = {row['atol']!r}
 try:
     expected = gzip.open('/work/expected.gz', 'rb')
     produced = gzip.open('/work/produced.gz', 'rb')
+    verdict = 'pass'
     for want in expected:
-        got = produced.readline(2 * len(want) + 4096)
+        try:
+            got = produced.readline(2 * len(want) + 4096)
+        except EOFError:
+            got = b''
+        if not got:
+            verdict = 'prefix'
+            break
         assert got.endswith(b'\\n') and got != {(UNSUPPORTED + chr(10)).encode('ascii')!r}
         atol = compare(decode(got), decode(want), atol)
         del want, got
-    assert produced.read(1) == b''
-    verdict = 'pass'
+    if verdict == 'pass':
+        try:
+            assert produced.read(1) == b''
+        except EOFError:
+            pass
 except Exception:
     verdict = 'fail'
 print({JUDGE_VERDICT!r} + verdict)
 '''
 
 
-def _candidate_outputs(execution, expected):
-    """The candidate's encoded outputs, or None with the execution already classified."""
-    captured = execution.pop('captured_stdout', None) or b''
-    execution.pop('stdout', None)
-    if not execution['passed']:
-        return None
-    _, marker, remainder = captured.rpartition(CANDIDATE_PAYLOAD)
-    try:
-        if not marker:
-            raise ValueError('candidate printed no output payload')
-        payload = base64.b64decode(remainder.split(b'\n', 1)[0], validate=True)
-        if len(payload) > 4 * len(expected) + 2**20:
-            raise ValueError('candidate output payload is too large')
-        return payload if payload.startswith(b'\x1f\x8b') else None
-    except ValueError as error:
-        execution.update(status=Status.WRONG_ANSWER, status_reason='invalid_candidate_output', passed=False)
-        execution['stderr'] = (execution.get('stderr') or '') + f'\n{error}'
-        return None
+def _candidate_outputs(captured, expected):
+    """Concatenated compressed output chunks the candidate printed; ValueError if malformed."""
+    chunks = CHUNK.findall(captured)
+    produced = b''.join(base64.b64decode(chunk, validate=True) for chunk in chunks)
+    if len(produced) > 4 * len(expected) + 2**20:
+        raise ValueError('candidate output payload is too large')
+    return produced
+
+
+CANDIDATE_FAILURES = frozenset({Status.TIMEOUT_CPU, Status.TIMEOUT_WALL, Status.RUNTIME_ERROR, Status.OOM})
+
+
+def _judge(row, expected, produced):
+    judge = execute(_judge_source(row), **LIMITS, files={'expected.gz': expected, 'produced.gz': produced})
+    verdicts = [line[len(JUDGE_VERDICT):] for line in (judge.get('stdout') or '').splitlines()
+                if line.startswith(JUDGE_VERDICT)]
+    summary = {key: judge.get(key) for key in ('returncode', 'wall_s', 'status')}
+    if not judge['passed'] or len(verdicts) != 1 or verdicts[0] not in ('pass', 'prefix', 'fail'):
+        return None, dict(summary, stderr=judge.get('stderr', ''))
+    return verdicts[0], summary
 
 
 def _differential_grade(row, serialized_inputs, code, expected):
     execution = execute(_candidate_source(row, serialized_inputs, code), **LIMITS,
                         reference_ready=REFERENCE_READY, capture_reference=True,
                         capture_failure=(Status.RUNTIME_ERROR, 'output_limit_exceeded'))
-    produced = _candidate_outputs(execution, expected)
-    if produced is None:
+    captured = execution.pop('captured_stdout', None) or b''
+    # Keep the candidate's own diagnostics without the output chunks.
+    execution['stdout'] = CHUNK.sub(b'', captured)[:16000].decode(errors='replace')
+    started = execution['status'] != Status.INFRA_ERROR
+    if not started or (not execution['passed'] and execution['status'] not in CANDIDATE_FAILURES):
+        return execution
+    try:
+        produced = _candidate_outputs(captured, expected)
+    except ValueError as error:
         if execution['passed']:
-            execution.update(status=Status.WRONG_ANSWER, status_reason='invalid_candidate_output', passed=False)
+            execution.update(status=Status.WRONG_ANSWER, status_reason='invalid_candidate_output',
+                             passed=False, stderr=(execution.get('stderr') or '') + f'\n{error}')
         return execution
-    judge = execute(_judge_source(row), **LIMITS, files={'expected.gz': expected, 'produced.gz': produced})
-    verdict = [line for line in (judge.get('stdout') or '').splitlines() if line.startswith(JUDGE_VERDICT)]
-    judge_summary = {key: judge.get(key) for key in ('returncode', 'wall_s', 'status')}
-    if not judge['passed'] or len(verdict) != 1:
-        execution.update(status=Status.INFRA_ERROR, status_reason='judge_failed', passed=False,
-                         judge=dict(judge_summary, stderr=judge.get('stderr', '')))
+    if not execution['passed'] and not produced:
         return execution
-    passed = verdict[0] == JUDGE_VERDICT + 'pass'
-    execution.update(status=Status.PASS if passed else Status.WRONG_ANSWER, passed=passed,
-                     judge=judge_summary)
-    execution.pop('status_reason', None)
+    verdict, judge = _judge(row, expected, produced)
+    if verdict is None:
+        execution.update(status=Status.INFRA_ERROR, status_reason='judge_failed', passed=False, judge=judge)
+        return execution
+    execution['judge'] = judge
+    if execution['passed']:
+        passed = verdict == 'pass'
+        execution.update(status=Status.PASS if passed else Status.WRONG_ANSWER, passed=passed)
+        execution.pop('status_reason', None)
+        if verdict == 'prefix':
+            execution['status_reason'] = 'missing_outputs'
+    elif verdict == 'fail':
+        # The old in-process comparison raised at the first mismatch, before any later failure.
+        execution.update(status=Status.WRONG_ANSWER, status_reason='wrong_before_failure')
     return execution
 
 

@@ -275,7 +275,7 @@ class ReferenceCacheTests(unittest.TestCase):
         with patch.object(humanevalplus, 'execute', side_effect=garbage):
             score = humanevalplus.grade(fixture, answer)
         self.assertEqual(score['status'], 'wrong_answer')
-        self.assertEqual(score['execution']['status_reason'], 'invalid_candidate_output')
+        self.assertEqual(score['execution']['status_reason'], 'missing_outputs')
         self.assertFalse(score['functional_pass'])
 
     def test_find_zero_uses_residual_oracle_without_generating_or_caching_reference(self):
@@ -432,11 +432,33 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
         scalar = self.grade('def truncate_number(number):\n    import numpy as np\n'
                             '    return np.float64(number % 1.0)\n')
         self.assertTrue(scalar['functional_pass'], scalar['execution'])
-        flood = self.grade('def truncate_number(number):\n    print("x" * (70 * 1024 ** 2))\n    return 0.0\n')
+        flood = self.grade('def truncate_number(number):\n    print("x" * (70 * 1024 ** 2))\n    return number % 1.0\n')
         self.assertEqual(flood['status'], 'runtime_error')
         self.assertEqual(flood['execution']['status_reason'], 'output_limit_exceeded')
         unsupported = self.grade('def truncate_number(number):\n    return {number}\n')
         self.assertEqual(unsupported['status'], 'wrong_answer')
+
+    def test_wrong_answer_before_a_timeout_or_crash_is_still_wrong_answer(self):
+        state = ('def truncate_number(number):\n    global calls\n    calls = globals().get("calls", 0) + 1\n'
+                 '    if calls == 1:\n        return number % 1.0 + 1\n{tail}')
+        with patch.dict(humanevalplus.LIMITS, timeout=10, cpu_seconds=1):
+            looping = self.grade(state.format(tail='    while True:\n        pass\n'))
+            crashing = self.grade(state.format(tail='    raise ValueError("later")\n'))
+            fine_then_crash = self.grade(
+                'def truncate_number(number):\n    global calls\n    calls = globals().get("calls", 0) + 1\n'
+                '    if calls == 2:\n        raise ValueError("later")\n    return number % 1.0\n')
+            loop_at_start = self.grade('def truncate_number(number):\n    while True:\n        pass\n')
+        for score in (looping, crashing):
+            self.assertEqual(score['status'], 'wrong_answer', score['execution'])
+            self.assertEqual(score['execution']['status_reason'], 'wrong_before_failure')
+        self.assertEqual(fine_then_crash['status'], 'runtime_error')
+        self.assertEqual(loop_at_start['status'], 'timeout_cpu')
+
+    def test_candidate_stdout_diagnostics_are_kept_without_the_output_chunks(self):
+        score = self.grade('def truncate_number(number):\n    print("diagnostic line")\n    return number % 1.0\n')
+        self.assertTrue(score['functional_pass'])
+        self.assertIn('diagnostic line', score['execution']['stdout'])
+        self.assertNotIn('CANDIDATE_PAYLOAD', score['execution']['stdout'])
 
     def test_reference_that_times_out_is_reference_failed_and_never_runs_the_candidate(self):
         fixture = task('    while True:\n        pass\n')
