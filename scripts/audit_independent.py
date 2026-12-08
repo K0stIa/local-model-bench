@@ -218,8 +218,6 @@ def read_attempt(record, source):
     if error and functional:
         raise ValueError(f"{source}: runner error cannot pass")
     if not error:
-        if not isinstance(record.get("request"), dict):
-            raise ValueError(f"{source}: scored result is missing its request object")
         response = record.get("response")
         if not isinstance(response, dict):
             raise ValueError(f"{source}: scored result is missing its response object")
@@ -248,7 +246,7 @@ def read_traces(root, pattern):
             group = groups[model, suite]
             group.manifests.append(manifest)
             plan = manifest.attempt_ids()
-            default_seed = manifest.sampling_seeds[0] if len(manifest.sampling_seeds) == 1 else None
+            default_seed = manifest.sampling_seeds[0] if len(manifest.sampling_seeds) == 1 else MISSING
             stopped = False
             attempted = 0
             for line_number, line in enumerate(trace, 2):
@@ -266,11 +264,21 @@ def read_traces(root, pattern):
                 task, repeat = record.get("task"), record.get("repeat")
                 seed = record.get("sampling_seed", default_seed)
                 if (record.get("model") != model or not isinstance(task, str)
-                        or type(repeat) is not int or type(seed) is not int):
-                    raise ValueError(f"{source}: invalid result model, task, repeat or sampling_seed")
+                        or type(repeat) is not int):
+                    raise ValueError(f"{source}: invalid result model, task or repeat")
+                request = record.get("request")
+                request_seed = request.get("seed", MISSING) if isinstance(request, dict) else MISSING
                 identity = task, repeat, seed
-                if identity not in plan:
-                    raise ValueError(f"{source}: task={task} repeat={repeat} seed={seed} outside manifest")
+                in_plan = type(seed) is int and identity in plan
+                if not in_plan or type(request_seed) is not int or request_seed != seed:
+                    recorded = "<missing>" if request_seed is MISSING else repr(request_seed)
+                    location = f"{source}: task={task} repeat={repeat} request.seed={recorded}"
+                    if not in_plan:
+                        sampling = "<missing>" if seed is MISSING else repr(seed)
+                        raise ValueError(f"{location}, sampling_seed={sampling} (attempt outside manifest "
+                                         f"plan with sampling_seeds={list(manifest.sampling_seeds)})")
+                    raise ValueError(f"{location}, planned seed={seed} "
+                                     "(request.seed must be an integer matching the planned seed)")
                 if identity in group.attempts:
                     previous = group.attempts[identity].source
                     raise ValueError(f"{source}: duplicate attempt {identity!r}, first seen at {previous}")
