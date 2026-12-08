@@ -10,7 +10,7 @@ from .status import KILL_CODES, Status, execution_status
 
 # The trusted HumanEval+ reference uses stdout to return compressed data.
 # Normal grading keeps its existing file-backed stdout and limits.
-REFERENCE_CAPTURE_LIMIT = 64 * 1024**2
+REFERENCE_CAPTURE_LIMIT = 128 * 1024**2
 
 
 def _read_reference_stdout(pipe, output, deadline):
@@ -36,8 +36,13 @@ def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
 def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready=None,
-            capture_reference=False):
-    """Execute code and report the outcome, including any reference setup failure."""
+            capture_reference=False, capture_failure=(Status.INFRA_ERROR, 'reference_failed'), files=None):
+    """Execute code and report the outcome, including any reference setup failure.
+
+    With capture_reference the whole stdout is returned as captured_stdout (bounded); exceeding
+    the bound is reported as capture_failure (status, reason). `files` maps plain names to bytes
+    that appear read-only as /work/<name>.
+    """
     if type(memory_mib) is not int or not 128 <= memory_mib <= 1024:
         raise ValueError("Memory limit must be an integer from 128 to 1024 MiB")
     if type(cpu_seconds) is not int or not 1 <= cpu_seconds <= 60:
@@ -50,11 +55,18 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
         started='BENCH_STARTED_'+secrets.token_hex(24)
         bootstrap='import resource\nresource.setrlimit(resource.RLIMIT_NPROC,(0,0))\nprint('+repr(started)+',flush=True)\nexec(compile('+repr(source)+', \"candidate\", \"exec\"))\nprint('+repr(marker)+')\n'
         (p/'candidate.py').write_text(bootstrap)
+        extra = []
+        for name, data in (files or {}).items():
+            if not name.isidentifier() and not name.replace('.', '').isalnum():
+                raise ValueError(f'invalid sandbox file name {name!r}')
+            (p/'files').mkdir(exist_ok=True)
+            (p/'files'/name).write_bytes(data)
+            extra += ['--ro-bind', str(p/'files'/name), f'/work/{name}']
         command=['bwrap','--unshare-all','--die-with-parent','--new-session','--cap-drop','ALL',
                  '--ro-bind','/usr','/usr','--ro-bind','/lib','/lib']
         if pathlib.Path('/lib64').exists(): command += ['--ro-bind','/lib64','/lib64']
         command += ['--proc','/proc','--dir','/dev','--dev-bind','/dev/null','/dev/null','--dev-bind','/dev/urandom','/dev/urandom','--size',str(16*1024**2),'--tmpfs','/tmp','--dir','/work',
-                    '--ro-bind',str(p/'candidate.py'),'/work/candidate.py',
+                    '--ro-bind',str(p/'candidate.py'),'/work/candidate.py',*extra,
                     '--remount-ro','/','--chdir','/work','--clearenv','--setenv','PATH','/usr/bin',
                     '--setenv','HOME','/tmp',
                     '--setenv','OPENBLAS_NUM_THREADS','1','--setenv','OMP_NUM_THREADS','1',
@@ -99,7 +111,7 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
         if capture_reference:
             result['captured_stdout'] = captured
         if capture_error is not None:
-            result.update(status=Status.INFRA_ERROR, status_reason='reference_failed', stderr=capture_error)
+            result.update(status=capture_failure[0], status_reason=capture_failure[1], stderr=capture_error)
         elif started not in stdout:
             result.update(status=Status.INFRA_ERROR, status_reason='sandbox_not_started')
         elif result.get('reference_ready') is False:

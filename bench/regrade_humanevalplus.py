@@ -45,7 +45,11 @@ def compare(paths, emit):
                     counts['without_answer'] += 1
                     emit(dict(type='without_answer', **attempt, error=row.get('error')))
                     continue
-                old = row['score']
+                old = row.get('score')
+                if not isinstance(old, dict):
+                    counts['without_answer'] += 1
+                    emit(dict(type='missing_score', **attempt, error=row.get('error')))
+                    continue
                 new = grade(tasks[row['task']], choices[0]['message'])
                 finish_reason = row.get('finish_reason', choices[0].get('finish_reason'))
                 if new['status'] == Status.INFRA_ERROR:

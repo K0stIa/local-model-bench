@@ -34,7 +34,8 @@ def task(canonical='    return x + 1\n'):
     }
 
 
-def run_fixture(source, *, cpu_seconds, capture_reference=False, reference_ready=None, **limits):
+def run_fixture(source, *, cpu_seconds, capture_reference=False, reference_ready=None, files=None,
+                **limits):
     """Execute trusted fixture code with a fresh namespace and simulated CPU clock."""
     used = 0
 
@@ -47,12 +48,16 @@ def run_fixture(source, *, cpu_seconds, capture_reference=False, reference_ready
     stdout = io.StringIO()
     stderr = io.StringIO()
     numpy = SimpleNamespace(
-        ndarray=type('ndarray', (), {}),
+        ndarray=type('ndarray', (), {}), generic=type('generic', (), {}),
         allclose=lambda actual, expected, rtol, atol: math.isclose(
             actual, expected, rel_tol=rtol, abs_tol=atol,
         ),
     )
     status = 'pass'
+    folder = tempfile.TemporaryDirectory()
+    for name, data in (files or {}).items():
+        (Path(folder.name) / name).write_bytes(data)
+    source = source.replace("'/work/", f"'{folder.name}/")
     with (patch.dict(sys.modules, numpy=numpy), patch.object(builtins, 'spend', spend, create=True),
           contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
         try:
@@ -64,12 +69,19 @@ def run_fixture(source, *, cpu_seconds, capture_reference=False, reference_ready
         except Exception as error:
             status = 'runtime_error'
             stderr.write(f'{type(error).__name__}: {error}\n')
-    result = {'status': status, 'passed': status == 'pass', 'stderr': stderr.getvalue()}
+    folder.cleanup()
+    result = {'status': status, 'passed': status == 'pass', 'stderr': stderr.getvalue(),
+              'stdout': stdout.getvalue()}
     if capture_reference:
         result['captured_stdout'] = stdout.getvalue().encode()
     if reference_ready is not None:
         result['reference_ready'] = reference_ready in stdout.getvalue().splitlines()
     return result
+
+
+def reference_calls(execute):
+    return [call for call in execute.call_args_list
+            if call.kwargs.get('capture_reference') and 'reference_ready' not in call.kwargs]
 
 
 class ReferenceCacheTests(unittest.TestCase):
@@ -105,14 +117,14 @@ class ReferenceCacheTests(unittest.TestCase):
             self.assertEqual(wrong['reference_cache_key'], key)
             self.assertEqual(wrong['status'], 'wrong_answer')
             self.assertFalse(wrong['strict_pass'])
-            self.assertEqual(execute.call_count, 3)
+            self.assertEqual(execute.call_count, 5)  # reference, candidate, judge; candidate, judge
             entry.unlink()
             rebuilt = humanevalplus.grade(fixture, {'content': 'def solve(x): return x + 1'})
         self.assertTrue(first['functional_pass'])
         self.assertTrue(first['strict_pass'])
         self.assertEqual(rebuilt['reference_cache_key'], key)
         self.assertEqual(entry.read_bytes(), data)
-        self.assertEqual(sum(call.kwargs.get('capture_reference', False) for call in execute.call_args_list), 2)
+        self.assertEqual(len(reference_calls(execute)), 2)
 
     def test_dataset_hash_exact_inputs_and_protocol_invalidate_cache(self):
         fixture = task()
@@ -128,7 +140,7 @@ class ReferenceCacheTests(unittest.TestCase):
         scores = (initial, dataset_updated, protocol_updated, inputs_updated)
         self.assertEqual(len({score['reference_cache_key'] for score in scores}), 4)
         self.assertTrue(all(score['functional_pass'] for score in scores))
-        self.assertEqual(sum(call.kwargs.get('capture_reference', False) for call in execute.call_args_list), 4)
+        self.assertEqual(len(reference_calls(execute)), 4)
 
     def test_generator_code_changes_invalidate_cache(self):
         fixture = task()
@@ -188,10 +200,11 @@ class ReferenceCacheTests(unittest.TestCase):
 '''
         with patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute:
             score = humanevalplus.grade(fixture, {'content': candidate})
-        reference, candidate = [call.args[0] for call in execute.call_args_list]
+        reference, candidate, judge = [call.args[0] for call in execute.call_args_list]
         self.assertIn('canonical private marker', reference)
-        self.assertNotIn('canonical private marker', candidate)
-        self.assertNotIn(str(self.cache), candidate)
+        for source in (candidate, judge):
+            self.assertNotIn('canonical private marker', source)
+            self.assertNotIn(str(self.cache), source)
         self.assertTrue(score['functional_pass'])
 
     def test_missing_or_malformed_reference_payload_is_not_ready_and_can_retry(self):
@@ -219,9 +232,51 @@ class ReferenceCacheTests(unittest.TestCase):
               patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute):
             score = humanevalplus.grade(fixture, answer)
         self.assertTrue(score['functional_pass'])
-        self.assertEqual([call.kwargs['cpu_seconds'] for call in execute.call_args_list], [1, 1])
-        self.assertEqual([call.kwargs['timeout'] for call in execute.call_args_list], [90, 90])
-        self.assertEqual([call.kwargs['memory_mib'] for call in execute.call_args_list], [1024, 1024])
+        self.assertEqual([call.kwargs['cpu_seconds'] for call in execute.call_args_list], [1, 1, 1])
+        self.assertEqual([call.kwargs['timeout'] for call in execute.call_args_list], [90, 90, 90])
+        self.assertEqual([call.kwargs['memory_mib'] for call in execute.call_args_list], [1024, 1024, 1024])
+
+    def test_unwritable_cache_directory_is_reference_not_ready_and_runs_nothing(self):
+        blocker = self.cache / 'a-file'
+        blocker.write_text('x')
+        with (patch.dict(os.environ, {'BENCH_HUMANEVALPLUS_CACHE_DIR': str(blocker / 'cache')}),
+              patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute):
+            score = humanevalplus.grade(task(), {'content': 'def solve(x): return x + 1'})
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertEqual(score['execution']['status_reason'], 'reference_not_ready')
+        self.assertFalse(score['functional_pass'])
+        execute.assert_not_called()
+
+    def test_judge_failure_is_infrastructure_and_garbage_candidate_output_is_wrong(self):
+        fixture = task()
+        answer = {'content': 'def solve(x): return x + 1'}
+        real = run_fixture
+        calls = []
+
+        def broken_judge(source, **kwargs):
+            calls.append(kwargs)
+            result = real(source, **kwargs)
+            if 'JUDGE_VERDICT' in source:
+                result.update(status='timeout_cpu', passed=False, stdout='')
+            return result
+
+        with patch.object(humanevalplus, 'execute', side_effect=broken_judge):
+            score = humanevalplus.grade(fixture, answer)
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertEqual(score['execution']['status_reason'], 'judge_failed')
+        self.assertFalse(score['functional_pass'])
+
+        def garbage(source, **kwargs):
+            result = real(source, **kwargs)
+            if kwargs.get('reference_ready'):
+                result['captured_stdout'] = b'CANDIDATE_PAYLOAD !!!notbase64\n'
+            return result
+
+        with patch.object(humanevalplus, 'execute', side_effect=garbage):
+            score = humanevalplus.grade(fixture, answer)
+        self.assertEqual(score['status'], 'wrong_answer')
+        self.assertEqual(score['execution']['status_reason'], 'invalid_candidate_output')
+        self.assertFalse(score['functional_pass'])
 
     def test_find_zero_uses_residual_oracle_without_generating_or_caching_reference(self):
         fixture = task('    raise RuntimeError("should not execute")')
@@ -246,10 +301,10 @@ class ReferenceCacheTests(unittest.TestCase):
                     )
                 self.assertTrue(score['functional_pass'])
                 self.assertEqual(score['input_cases'], len(row['base_input']) + len(row['plus_input']))
-                reference, candidate = execute.call_args_list
+                reference, candidate, judge = execute.call_args_list
                 self.assertTrue(reference.kwargs['capture_reference'])
                 self.assertEqual(candidate.kwargs['reference_ready'], 'REFERENCE_READY')
-                for call in (reference, candidate):
+                for call in (reference, candidate, judge):
                     self.assertEqual(
                         {key: call.kwargs[key] for key in ('cpu_seconds', 'timeout', 'memory_mib')},
                         {'cpu_seconds': 60, 'timeout': 90, 'memory_mib': 1024},
@@ -359,18 +414,56 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
         score = self.grade(probe)
         self.assertTrue(score['functional_pass'], score['execution'])
 
+    def test_candidate_cannot_see_or_tamper_with_the_expected_values_or_comparison(self):
+        for body in (
+            'import __main__\n    __main__.compare = lambda out, expected, atol: atol\n    return 5.0',
+            'import __main__\n    __main__.decode = lambda line: 5.0\n    __main__.encode = lambda value: "5.0"\n    return 5.0',
+            'import __main__\n    assert not {"expected", "compare", "judge"} & set(vars(__main__))\n    return number % 1.0 + 1',
+        ):
+            with self.subTest(body=body.splitlines()[-1]):
+                score = self.grade(f'def truncate_number(number):\n    {body}\n')
+                self.assertEqual(score['status'], 'wrong_answer', score['execution'])
+        probe = self.grade('def truncate_number(number):\n    import __main__\n'
+                           '    assert not {"expected", "compare"} & set(vars(__main__)), "leaked"\n'
+                           '    return number % 1.0\n')
+        self.assertTrue(probe['functional_pass'], probe['execution'])
+
+    def test_numpy_scalars_and_output_floods_are_graded_not_infrastructure(self):
+        scalar = self.grade('def truncate_number(number):\n    import numpy as np\n'
+                            '    return np.float64(number % 1.0)\n')
+        self.assertTrue(scalar['functional_pass'], scalar['execution'])
+        flood = self.grade('def truncate_number(number):\n    print("x" * (70 * 1024 ** 2))\n    return 0.0\n')
+        self.assertEqual(flood['status'], 'runtime_error')
+        self.assertEqual(flood['execution']['status_reason'], 'output_limit_exceeded')
+        unsupported = self.grade('def truncate_number(number):\n    return {number}\n')
+        self.assertEqual(unsupported['status'], 'wrong_answer')
+
+    def test_reference_that_times_out_is_reference_failed_and_never_runs_the_candidate(self):
+        fixture = task('    while True:\n        pass\n')
+        fixture['source']['prompt'] = 'def solve(x):\n'
+        calls = []
+        real = humanevalplus.execute
+        with (patch.dict(humanevalplus.LIMITS, timeout=3, cpu_seconds=1),
+              patch.object(humanevalplus, 'execute', side_effect=lambda s, **k: (calls.append(k), real(s, **k))[1])):
+            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return x + 1'})
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertEqual(score['execution']['status_reason'], 'reference_failed')
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(list(self.cache.glob('*.ref')) == [])
+
     def test_reference_is_generated_in_its_own_sandbox_run(self):
         calls = []
         real = humanevalplus.execute
 
         def spy(source, **kwargs):
-            calls.append(kwargs.get('capture_reference', False))
+            calls.append('candidate' if 'reference_ready' in kwargs else
+                         'reference' if kwargs.get('capture_reference') else 'judge')
             return real(source, **kwargs)
 
         with patch.object(humanevalplus, 'execute', side_effect=spy):
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
-        self.assertEqual(calls, [True, False, False])
+        self.assertEqual(calls, ['reference', 'candidate', 'judge', 'candidate', 'judge'])
 
 
 class ReferenceCaptureTests(unittest.TestCase):
@@ -408,3 +501,18 @@ class ReferenceCaptureTests(unittest.TestCase):
         self.assertTrue(result['passed'])
         self.assertIn(data, result['captured_stdout'])
         self.assertEqual(len(result['stdout']), 16000)
+
+
+@unittest.skipUnless(os.environ.get('BENCH_FULL_REFERENCE_SWEEP'), 'set BENCH_FULL_REFERENCE_SWEEP=1 (slow: cold reference generation for 163 tasks)')
+class FullWrongAnswerSweep(unittest.TestCase):
+    def test_a_trivially_wrong_body_fails_every_differential_task(self):
+        from bench.suites import load_suite
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, {'BENCH_HUMANEVALPLUS_CACHE_DIR': cache}):
+            for fixture in load_suite('humanevalplus'):
+                row = fixture['source']
+                if row['entry_point'] == 'find_zero':
+                    continue
+                wrong = row['prompt'] + '    return None\n'
+                score = humanevalplus.grade(fixture, {'content': wrong})
+                self.assertIn(score['status'], ('wrong_answer', 'runtime_error'), (fixture['id'], score['status']))
+                self.assertFalse(score['functional_pass'], fixture['id'])
