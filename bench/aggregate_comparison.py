@@ -6,9 +6,11 @@ import pathlib
 import statistics
 
 if __package__:
+    from .client import DEFAULT_SAMPLING_SEED
     from .metrics import suite_efficiency
     from .status import status_metrics
 else:
+    from client import DEFAULT_SAMPLING_SEED
     from metrics import suite_efficiency
     from status import status_metrics
 GROUPS={'coding':'code_','agents':'agent_','humaneval':'HumanEval/'}
@@ -25,12 +27,18 @@ def _response_number(row, group, key):
     return nested.get(key)
 
 
+def _attempt_key(row):
+    request = row.get('request')
+    legacy_seed = request.get('seed') if isinstance(request, dict) else None
+    return row['task'], row.get('sampling_seed', legacy_seed), row.get('repeat', 0)
+
+
 def summarize(rows):
     output = {}
     for name, prefix in GROUPS.items():
         selected = [row for row in rows if row['task'].startswith(prefix)]
-        if len({row['task'] for row in selected}) != len(selected):
-            raise ValueError('Duplicate task; split repeats before aggregation')
+        if len({_attempt_key(row) for row in selected}) != len(selected):
+            raise ValueError('Duplicate attempt with the same task, sampling seed, and repeat')
         output[name] = {
             'attempted': len(selected),
             'functional': sum(bool(row.get('score', {}).get('functional_pass')) for row in selected),
@@ -58,12 +66,32 @@ def main():
         for file in sorted((pathlib.Path(a.input_root)/name).glob('*.jsonl')):
             data=[json.loads(line) for line in file.read_text().splitlines()]
             rows.extend(r for r in data if r.get('type')=='result');manifests.extend(r for r in data if r.get('type')=='manifest')
+        if len({row['task'] for row in rows}) != len(rows):
+            raise ValueError('Duplicate task in matched comparison')
         summary=summarize(rows)
         if [summary[g]['attempted'] for g in GROUPS]!=[9,10,10]:raise ValueError('Incomplete run: '+name)
         if len(manifests)!=2:raise ValueError('Expected custom + HumanEval manifests')
+        effective_profiles = []
         for m in manifests:
-            if name!='twil-native':matched.append((m['profile'],m['source_sha256'],m['seed'],m['timeout']))
-        models[name]={'metrics':summary,'profile':manifests[0]['profile'],'source_sha256':manifests[0]['source_sha256'],'task_ids':sorted(r['task'] for r in rows)}
+            profile = m['profile']
+            profile_seed = profile.get('seed', DEFAULT_SAMPLING_SEED)
+            sampling_seeds = m.get('sampling_seeds', [profile_seed])
+            if len(sampling_seeds) != 1 or m.get('repeat', 1) != 1:
+                raise ValueError('Matched comparison requires one sampling seed and one repeat')
+            if sampling_seeds[0] != profile_seed:
+                profile = {**profile, 'seed': sampling_seeds[0]}
+            effective_profiles.append(profile)
+            if name != 'twil-native':
+                selection_seed = m.get('selection_seed', m['seed'])
+                matched.append((profile, m['source_sha256'], selection_seed, m['timeout']))
+        if len({profile.get('seed', DEFAULT_SAMPLING_SEED) for profile in effective_profiles}) != 1:
+            raise ValueError('Sampling seed mismatch between suites for ' + name)
+        models[name] = {
+            'metrics': summary,
+            'profile': effective_profiles[0],
+            'source_sha256': manifests[0]['source_sha256'],
+            'task_ids': sorted(row['task'] for row in rows),
+        }
     if any(x!=matched[0] for x in matched):raise ValueError('Practical profile/source/seed/timeout mismatch')
     result={'protocol':'matched-English-chat-v1','repeats':1,'models':models,
             'limitations':['Small smoke suite, not official HumanEval pass@1.','Timing distributions span different tasks and outputs; not repeated fixed-workload performance trials.','Prefix cache, tokenization and response length affect timings.','Native4096 is a separate budget and sampling track.']}
