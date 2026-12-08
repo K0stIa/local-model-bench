@@ -8,9 +8,11 @@ import statistics
 if __package__:
     from .client import DEFAULT_SAMPLING_SEED
     from .metrics import suite_efficiency
+    from .status import status_metrics
 else:
     from client import DEFAULT_SAMPLING_SEED
     from metrics import suite_efficiency
+    from status import status_metrics
 GROUPS={'coding':'code_','agents':'agent_','humaneval':'HumanEval/'}
 def distribution(values):
     v=[x for x in values if type(x) in (int,float) and math.isfinite(x)]
@@ -41,7 +43,7 @@ def summarize(rows):
             'attempted': len(selected),
             'functional': sum(bool(row.get('score', {}).get('functional_pass')) for row in selected),
             'strict': sum(bool(row.get('score', {}).get('strict_pass')) for row in selected),
-            'truncated': sum(row.get('finish_reason') == 'length' for row in selected),
+            'length_finishes': sum(row.get('finish_reason') == 'length' for row in selected),
             'errors': sum('error' in row for row in selected),
             'execution_timeouts': sum(bool(row.get('score', {}).get('execution', {}).get('timeout')) for row in selected),
             'wall_seconds': distribution([row.get('wall_s') for row in selected]),
@@ -51,6 +53,7 @@ def summarize(rows):
             'completion_tokens': distribution([_response_number(row, 'usage', 'completion_tokens') for row in selected]),
         }
         output[name].update(suite_efficiency(selected))
+        output[name].update(status_metrics(selected))
     return output
 
 def main():

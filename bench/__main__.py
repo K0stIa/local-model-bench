@@ -1,17 +1,19 @@
 """Local-only model benchmark. Generated code runs in bubblewrap."""
 import argparse
 import datetime
-import hashlib
 import itertools
 import json
 import pathlib
 import platform
+import sys
 import time
 
-from .client import DEFAULT_SAMPLING_SEED, build_body, complete, count_tokens, ensure_idle, validate_endpoint
+from .client import DEFAULT_SAMPLING_SEED, build_body, complete, count_tokens, ensure_idle, generation_settings, validate_endpoint
 from .core import select_tasks
+from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
 from .metadata import git_state, source_digest
 from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .status import Status, status_metrics
 from .suites import grade, load_suite
 
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
@@ -26,10 +28,11 @@ def _report(path):
         'functional': sum(bool(row.get('score', {}).get('functional_pass')) for row in scores),
         'strict': sum(bool(row.get('score', {}).get('strict_pass')) for row in scores),
         'errors': sum('error' in row for row in scores),
-        'truncated': sum(row.get('finish_reason') == 'length' for row in scores),
+        'length_finishes': sum(row.get('finish_reason') == 'length' for row in scores),
         'wall_seconds': sum(row['wall_s'] for row in scores),
         'tokens': efficiency['tokens'],
         'time': efficiency['time'],
+        **status_metrics(scores),
     }
     print(json.dumps(payload, indent=2))
 
@@ -68,6 +71,8 @@ def _parse_args(argv=None):
     run.add_argument('--budget', type=float, default=1200)
     run.add_argument('--task', action='append', help='Exact task id, repeat to choose multiple')
     run.add_argument('--runtime-manifest', type=pathlib.Path, help='Sanitized JSON manifest: GGUF hash/revision, runtime and server flags')
+    run.add_argument('--require-full-manifest', action='store_true',
+                     help='Reject incomplete run provenance before contacting the endpoint')
     run.add_argument('--dry-run', action='store_true')
     run.add_argument(
         '--estimate-tokens',
@@ -78,19 +83,28 @@ def _parse_args(argv=None):
     listing.add_argument('--suite', choices=SUITES, default='custom')
     report = sub.add_parser('report')
     report.add_argument('path', type=pathlib.Path)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.error = parser.error
+    return args
 
 
 def _preflight(tasks):
+    """Probe the sandbox and return the interpreter/NumPy versions it reports."""
     # Import at call time so the sandbox probe can patch bench.sandbox.execute,
     # and so list/report do not load the execution helper.
     if not any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks):
-        return
+        return {}
     from .sandbox import execute
-    probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if any(task['kind'] == 'humanevalplus' for task in tasks) else 'assert True'
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
+    probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if uses_numpy else 'assert True'
+    probe += '\nimport platform\nprint("sandbox_python", platform.python_version())'
+    if uses_numpy:
+        probe += '\nprint("numpy", np.__version__)'
     check = execute(probe)
     if not check['passed']:
         raise RuntimeError('Sandbox preflight failed: ' + check.get('stderr', ''))
+    return dict(line.split(' ', 1) for line in check.get('stdout', '').splitlines()
+                if line.startswith(('sandbox_python ', 'numpy ')))
 
 
 def _estimate(endpoint, timeout, messages, assistant_message):
@@ -150,6 +164,18 @@ def _run(args):
     tasks = select_tasks(tasks, args.limit, selection_seed)
     for task in tasks:
         build_body(args.model, task, profile)
+    runtime = runtime_sha256 = None
+    if not args.dry_run or args.require_full_manifest:
+        try:
+            runtime, runtime_sha256 = load_runtime_manifest(args.runtime_manifest)
+        except (OSError, ValueError) as error:
+            args.error(f'cannot read --runtime-manifest: {error}')
+        if args.require_full_manifest:
+            if args.runtime_manifest is None:
+                args.error('incomplete run manifest: --require-full-manifest needs --runtime-manifest')
+            errors = runtime_errors(runtime)
+            if errors:
+                args.error('incomplete run manifest in --runtime-manifest: ' + ', '.join(errors))
     if args.dry_run:
         print(json.dumps({
             'model': args.model,
@@ -163,19 +189,21 @@ def _run(args):
         }, indent=2))
         return
     # Fail closed before spending inference time on an unusable execution backend.
-    _preflight(tasks)
-    ensure_idle(endpoint)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    versions = _preflight(tasks)
+    uses_sandbox = any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks)
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
     root = pathlib.Path(__file__).resolve().parent.parent
-    runtime = json.loads(args.runtime_manifest.read_text()) if args.runtime_manifest else None
+    task_ids = [task['id'] for task in tasks]
+    generation = generation_settings(profile)
     protocol = tasks[0].get('protocol', args.suite + '-chat-v1') if tasks else args.suite + '-chat-v1'
     manifest = {
         'type': 'manifest',
+        'manifest_version': 1,
         'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'model': args.model,
         'endpoint': endpoint,
         'suite': args.suite,
-        'task_ids': [task['id'] for task in tasks],
+        'task_ids': task_ids,
         'profile': profile,
         'seed': selection_seed,
         'selection_seed': selection_seed,
@@ -183,16 +211,34 @@ def _run(args):
         'repeat': args.repeat,
         'timeout': args.timeout,
         'budget': args.budget,
+        'generation': generation,
+        'attempts': [{'task': task_id, 'repeat': repeat, 'seed': sampling_seed}
+                     for repeat in range(args.repeat)
+                     for sampling_seed, task_id in itertools.product(sampling_seeds, task_ids)],
+        'dataset_sha256': dataset_digests(root),
         'python': platform.python_version(),
+        'sandbox_python': versions.get('sandbox_python'),
+        'numpy': versions.get('numpy'),
         'platform': platform.platform(),
         **git_state(root),
         'source_sha256': source_digest(root),
         'runtime_manifest': runtime,
-        'runtime_manifest_sha256': hashlib.sha256(args.runtime_manifest.read_bytes()).hexdigest() if args.runtime_manifest else None,
+        'runtime_manifest_sha256': runtime_sha256,
         'protocol': protocol,
     }
+    errors = schema_errors(manifest, SCHEMA)
+    for needed, key in ((uses_sandbox, 'sandbox_python'), (uses_numpy, 'numpy')):
+        if needed and manifest[key] is None:
+            errors.append(f'manifest.{key} version missing from sandbox preflight')
+    if errors:
+        message = 'incomplete run manifest: ' + ', '.join(errors)
+        if args.require_full_manifest:
+            args.error(message)
+        print('warning: ' + message, file=sys.stderr)
+    ensure_idle(endpoint)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with args.output.open('x') as handle:
+    with args.output.open('x', encoding='utf-8') as handle:
         def emit(record):
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
             handle.flush()
@@ -228,9 +274,14 @@ def _run(args):
                     record['response'] = result
                     choice = result['choices'][0]
                     record['finish_reason'] = choice.get('finish_reason')
-                    record['score'] = grade(task, choice['message'])
-                    if record['finish_reason'] == 'length':
-                        record['score'].update(functional_pass=False, strict_pass=False, truncated=True)
+                    score = record['score'] = grade(task, choice['message'])
+                    if score['status'] == Status.INFRA_ERROR:
+                        execution = score.get('execution', {})
+                        reason = execution.get('status_reason', 'Grader infrastructure failure')
+                        record['error'] = (reason + ' ' + execution.get('stderr', '')[-500:]).rstrip()
+                    elif record['finish_reason'] == 'length':
+                        score.update(functional_pass=False, strict_pass=False, truncated=True,
+                                     status=Status.TRUNCATED)
                     if args.estimate_tokens and record['tokens']['source'] is None:
                         record['token_estimate'] = _estimate(
                             endpoint, args.timeout, body['messages'], choice.get('message'),
@@ -238,6 +289,8 @@ def _run(args):
                 except Exception as exc:
                     _record_failure(record, tick)
                     record['error'] = str(exc)
+                    record['score'] = dict(functional_pass=False, strict_pass=False,
+                                           status=Status.INFRA_ERROR)
                 emit(record)
                 progress = {
                     'task': record.get('task'),

@@ -61,7 +61,7 @@ class SamplingSeedTests(unittest.TestCase):
         output = kwargs.get('output', self.output)
         with (
             patch('bench.client.OPENER.open', side_effect=self.open_endpoint),
-            patch('bench.__main__._preflight'),
+            patch('bench.__main__._preflight', return_value={}),
             patch('bench.__main__.grade', return_value={
                 'functional_pass': False, 'strict_pass': False, 'status': 'wrong_answer',
             }),
