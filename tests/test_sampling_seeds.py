@@ -258,6 +258,13 @@ class SamplingSeedTests(unittest.TestCase):
             self.assertEqual(legacy['models']['fixture-model']['suites']['bfcl']['attempted'], 100)
 
     def test_overnight_flags_and_score_fields_work_for_all_suites_and_export(self):
+        # SHA-256 of newline-joined mock HTTP request bodies before the reporting change.
+        expected_request_hashes = {
+            'humanevalplus': 'd5a4fcbfe5b7a206aef171e23173f85e791415352df23683adfb3cdd7aab4c09',
+            'bfcl': '74224684a2caca1aa5332b477fd3d3fb2f5a955c444e6cf60fa62ee2f558ac67',
+            'assist-mini': 'f7e8a85c863c67e61a675689457b4810a191d1e0bc449f4557ec4712e255409e',
+        }
+
         def grade_fixture(task, message):
             score = {'status': 'wrong_answer', 'functional_pass': False, 'strict_pass': False}
             if task['kind'] == 'humanevalplus':
@@ -271,11 +278,42 @@ class SamplingSeedTests(unittest.TestCase):
               patch('bench.__main__.grade', side_effect=grade_fixture)):
             for suite, count in summarize_expanded.SUITES.items():
                 output = self.directory / 'fixture-model' / f'full-{suite}.jsonl'
+                first_request = len(self.requests)
                 self.run_benchmark('--seed', '42', suite=suite, limit=count, output=output)
+                requests = self.requests[first_request:]
+                self.assertEqual(hashlib.sha256(b'\n'.join(requests)).hexdigest(),
+                                 expected_request_hashes[suite])
                 report = json.loads(self.invoke('report', str(output)))
                 self.assertEqual(report['attempted'], count)
                 self.assertEqual(report['wrong_answer'], count)
+                self.assertEqual(report['pass_at_1_with_exclusions'], 0.0)
+                self.assertEqual(report['pass_at_1_with_exclusions_wilson_95'][0], 0.0)
+        summary_path = self.directory / 'summary.json'
+        table_path = self.directory / 'REPORT.md'
+        args = ['summarize_expanded.py', '--input-root', str(self.directory), '--output']
         with patch.object(summarize_expanded, 'MODELS', ('fixture-model',)):
-            results = summarize_expanded.audit(self.directory)['models']['fixture-model']['suites']
+            with patch('sys.argv', [*args, str(summary_path)]), contextlib.redirect_stdout(io.StringIO()):
+                summarize_expanded.main()
+            with (patch('sys.argv', [*args, str(table_path), '--format', 'markdown']),
+                  contextlib.redirect_stdout(io.StringIO())):
+                summarize_expanded.main()
+        results = json.loads(summary_path.read_text())['models']['fixture-model']['suites']
         self.assertEqual({suite: row['attempted'] for suite, row in results.items()}, summarize_expanded.SUITES)
         self.assertEqual(len(self.requests), sum(summarize_expanded.SUITES.values()))
+
+        categories = results['bfcl']['categories']
+        self.assertEqual(len(categories), 5)
+        table = table_path.read_text()
+        self.assertIn('Wilson score interval for a proportion over tasks', table)
+        self.assertIn('| fixture-model | humanevalplus | All tasks | 0.0000 [0.0000; 0.0229] |', table)
+        self.assertIn('| fixture-model | bfcl | All tasks | 0.0000 [0.0000; 0.0370] |', table)
+        self.assertIn('| fixture-model | assist-mini | All tasks | 0.0000 [0.0000; 0.1072] |', table)
+        cell = '0.0000 [0.0000; 0.1611]'
+        for name, counts in categories.items():
+            self.assertEqual(counts['attempted'], 20)
+            for metric in ('functional', 'strict', 'pass_at_1_with_exclusions', 'pass_at_1_without_exclusions'):
+                low, high = counts[f'{metric}_wilson_95']
+                self.assertEqual(low, 0.0)
+                self.assertAlmostEqual(high, 0.16112515805281935, delta=1e-12)
+            cells = ' | '.join([cell] * 4)
+            self.assertIn(f'| fixture-model | bfcl | {name} | {cells} |', table)

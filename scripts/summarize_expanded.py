@@ -13,6 +13,7 @@ from bench import bfcl
 from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
+from bench.reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals, wilson_95_bounds
 from bench.status import Status, result_status, status_metrics
 from bench.suites import load_suite
 
@@ -41,12 +42,16 @@ def validate_coverage(rows, expected):
 
 
 def score_metrics(rows):
-    return {
+    counts = {
         'attempted': len(rows),
         'functional': sum(r['score']['functional_pass'] for r in rows),
         'strict': sum(r['score']['strict_pass'] for r in rows),
         **status_metrics(rows),
     }
+    counts.update(pass_at_1_intervals(counts))
+    for key in ('functional', 'strict'):
+        counts[f'{key}_wilson_95'] = wilson_95_bounds(counts[key], counts['attempted'])
+    return counts
 
 
 def audit(root):
@@ -149,13 +154,39 @@ ADAPTED_LABEL = 'adapted public/synthetic; not official leaderboard scores'
 BFCL_AST_LABEL = 'adapted public/synthetic benchmarks (BFCL graded with the official AST checker port, see bfcl_protocol); not official leaderboard scores'
 
 
+def markdown_report(payload):
+    """Render each suite and category with the same bounds as the JSON summary."""
+    lines = [
+        WILSON_NOTE,
+        '',
+        '| Model | Suite | Category | Functional | Strict | pass@1 without exclusions | pass@1 with exclusions |',
+        '| --- | --- | --- | ---: | ---: | ---: | ---: |',
+    ]
+    for model, result in payload['models'].items():
+        for suite, summary in result['suites'].items():
+            for category, counts in [('All tasks', summary), *summary['categories'].items()]:
+                n = counts['attempted']
+                rates = (
+                    ('functional', counts['functional'] / n if n else None),
+                    ('strict', counts['strict'] / n if n else None),
+                    ('pass_at_1_without_exclusions', counts['pass_at_1_without_exclusions']),
+                    ('pass_at_1_with_exclusions', counts['pass_at_1_with_exclusions']),
+                )
+                cells = [format_wilson_rate(rate, counts[f'{key}_wilson_95']) for key, rate in rates]
+                lines.append('| ' + ' | '.join([model, suite, category, *cells]) + ' |')
+    return '\n'.join(lines) + '\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input-root', required=True, type=pathlib.Path)
     parser.add_argument('--output', required=True, type=pathlib.Path)
+    parser.add_argument('--format', choices=('json', 'markdown'), default='json',
+                        help='Output format (default: json)')
     args = parser.parse_args()
     payload = audit(args.input_root)
-    args.output.write_text(json.dumps(payload, indent=2) + '\n')
+    output = markdown_report(payload) if args.format == 'markdown' else json.dumps(payload, indent=2) + '\n'
+    args.output.write_text(output)
     print('Audited six complete models: 1776 full results; smoke excluded.')
 
 if __name__ == '__main__':

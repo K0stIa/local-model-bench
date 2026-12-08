@@ -21,7 +21,9 @@ MAX_SAMPLING_SEED = 2**32 - 2
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
-def _report(path):
+def _report(path, output_format='json'):
+    from .reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals
+
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     scores = [row for row in rows if row.get('type') == 'result']
     efficiency = suite_efficiency(scores)
@@ -36,7 +38,16 @@ def _report(path):
         'time': efficiency['time'],
         **status_metrics(scores),
     }
-    print(json.dumps(payload, indent=2))
+    payload.update(pass_at_1_intervals(payload))
+    if output_format == 'markdown':
+        print(WILSON_NOTE)
+        print('\n| Metric | Proportion |\n| --- | ---: |')
+        for mode in ('without', 'with'):
+            key = f'pass_at_1_{mode}_exclusions'
+            cell = format_wilson_rate(payload[key], payload[f'{key}_wilson_95'])
+            print(f'| pass@1 {mode} exclusions | {cell} |')
+    else:
+        print(json.dumps(payload, indent=2))
 
 
 def _compare(args):
@@ -129,6 +140,8 @@ def _parse_args(argv=None):
     listing.add_argument('--suite', choices=SUITES, default='custom')
     report = sub.add_parser('report')
     report.add_argument('path', type=pathlib.Path)
+    report.add_argument('--format', choices=('json', 'markdown'), default='json',
+                        help='Output format (default: json)')
     compare = sub.add_parser('compare', help='Compare paired results with exact McNemar and Holm')
     compare.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL',
                          help='Two or more result files from the same suite')
@@ -370,7 +383,7 @@ def _run(args):
 def main():
     args = _parse_args()
     if args.command == 'report':
-        _report(args.path)
+        _report(args.path, args.format)
         return
     if args.command == 'list':
         for task in load_suite(args.suite):

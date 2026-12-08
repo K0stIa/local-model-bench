@@ -403,6 +403,11 @@ class ResultReportTests(unittest.TestCase):
         self.assertEqual(metrics['pass_at_1_with_exclusions'], 1 / 5)
         self.assertEqual(metrics['pass_at_1_without_exclusions'], 1 / 7)
         self.assertIsNone(summary['agents']['pass_at_1_without_exclusions'])
+        self.assertIsNone(summary['agents']['pass_at_1_without_exclusions_wilson_95'])
         excluded = summarize([{'task': 'code_a', 'error': 'transport failed'}])['coding']
         self.assertIsNone(excluded['pass_at_1_with_exclusions'])
+        self.assertIsNone(excluded['pass_at_1_with_exclusions_wilson_95'])
         self.assertEqual(excluded['pass_at_1_without_exclusions'], 0)
+        low, high = excluded['pass_at_1_without_exclusions_wilson_95']
+        self.assertEqual(low, 0)
+        self.assertAlmostEqual(high, 0.793450685622763, delta=1e-12)

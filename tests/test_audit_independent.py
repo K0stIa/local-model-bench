@@ -145,9 +145,9 @@ class IndependentAuditTests(unittest.TestCase):
         self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
         return row["task"]
 
-    def bench_report(self, name):
+    def bench_report(self, name, *args):
         return subprocess.run(
-            [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name)],
+            [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name), *args],
             cwd=REPO, capture_output=True, text=True, check=True,
         ).stdout
 
@@ -219,7 +219,7 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertIsNone(beta["prompt_tokens"])
         self.assertIsNone(beta["predicted_ms"])
 
-    def test_accepts_bench_report_json_for_one_group(self):
+    def test_bench_report_preserves_existing_json_and_audits_both_wilson_denominators(self):
         shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
         output = self.bench_report(STATUS_TRACE)
         report = json.loads(output)
@@ -229,11 +229,42 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertEqual(report["pass_at_1_denominator_with_exclusions"], 2)
         self.assertEqual(report["tokens"]["completion_tokens_total"], 18)
         self.assertEqual(report["time"]["total_wall_s"], 1.0255)
+        for mode, expected in (
+            ("without_exclusions", (0.045587260809701, 0.699358157417598)),
+            ("with_exclusions", (0.094531205734231, 0.905468794265769)),
+        ):
+            low, high = report[f"pass_at_1_{mode}_wilson_95"]
+            self.assertAlmostEqual(low, expected[0], delta=1e-12)
+            self.assertAlmostEqual(high, expected[1], delta=1e-12)
         self.summary.write_text(output)
         result = self.run_audit("--trace-glob", STATUS_TRACE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("4 attempts", result.stdout)
         self.assert_audit_failed("requires exactly one model/suite group")
+
+        report["pass_at_1_with_exclusions_wilson_95"][1] += 1e-6
+        self.write_summary(report)
+        self.assert_audit_failed(".pass_at_1_with_exclusions_wilson_95[1]",
+                                 "--trace-glob", STATUS_TRACE)
+
+    def test_bench_report_markdown_has_both_pass_at_1_intervals(self):
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        table = self.bench_report(STATUS_TRACE, "--format", "markdown")
+        self.assertIn("Wilson score interval for a proportion over tasks", table)
+        self.assertIn("| pass@1 without exclusions | 0.2500 [0.0456; 0.6994] |", table)
+        self.assertIn("| pass@1 with exclusions | 0.5000 [0.0945; 0.9055] |", table)
+
+    def test_empty_bench_report_has_null_bounds_and_markdown_na(self):
+        path = self.raw / "empty.jsonl"
+        path.write_text("")
+        report = json.loads(self.bench_report(path.name))
+        self.assertEqual(report["attempted"], 0)
+        for mode in ("with_exclusions", "without_exclusions"):
+            self.assertIsNone(report[f"pass_at_1_{mode}"])
+            self.assertIsNone(report[f"pass_at_1_{mode}_wilson_95"])
+        table = self.bench_report(path.name, "--format", "markdown")
+        self.assertIn("| pass@1 without exclusions | n/a |", table)
+        self.assertIn("| pass@1 with exclusions | n/a |", table)
 
     def test_accepts_current_and_legacy_reports_for_legacy_trace(self):
         report = json.loads(self.bench_report(BETA_HUMANEVAL))
@@ -393,6 +424,10 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_trace(STATUS_TRACE, [manifest, row])
         report = json.loads(self.bench_report(STATUS_TRACE))
         self.assertIsNone(report["pass_at_1_with_exclusions"])
+        self.assertIsNone(report["pass_at_1_with_exclusions_wilson_95"])
+        low, high = report["pass_at_1_without_exclusions_wilson_95"]
+        self.assertEqual(low, 0)
+        self.assertAlmostEqual(high, 0.793450685622763, delta=1e-12)
         self.assertEqual(report["pass_at_1_denominator_with_exclusions"], 0)
         self.assertIsNone(report["tokens"]["total_tokens"])
         self.assertIsNone(report["time"]["total_wall_s"])
@@ -495,6 +530,8 @@ class IndependentAuditTests(unittest.TestCase):
                 if task_id == "HumanEval/163":
                     score = {"functional_pass": False, "strict_pass": False, "input_cases": 1,
                              "execution": {"returncode": 137, "wall_s": 60.04, "timeout": False}}
+                if category == "simple_python":
+                    score["strict_pass"] = False
                 if category == "multiple":
                     finish = "length"
                     score = {"functional_pass": False, "strict_pass": False, "status": "truncated"}
@@ -539,6 +576,21 @@ class IndependentAuditTests(unittest.TestCase):
         model = summary["models"][model_name]
         bfcl = model["suites"]["bfcl"]
         plus = model["suites"]["humanevalplus"]
+        simple = bfcl["categories"]["simple_python"]
+        multiple = bfcl["categories"]["multiple"]
+        self.assertEqual((simple["attempted"], simple["functional"], simple["strict"]), (1, 1, 0))
+        self.assertAlmostEqual(simple["functional_wilson_95"][0], 0.206549314377237, delta=1e-12)
+        self.assertAlmostEqual(simple["strict_wilson_95"][1], 0.793450685622763, delta=1e-12)
+        self.assertEqual(simple["functional_wilson_95"][1], 1.0)
+        self.assertEqual(simple["strict_wilson_95"][0], 0.0)
+        self.assertEqual(multiple["functional_wilson_95"], simple["strict_wilson_95"])
+        self.assertAlmostEqual(plus["functional_wilson_95"][0], 0.094531205734231, delta=1e-12)
+
+        simple["strict_wilson_95"][1] = 0.8
+        plus["functional_wilson_95"][0] = 0.1
+        self.write_summary(summary)
+        error = self.assert_audit_failed(".categories.simple_python.strict_wilson_95[1]", *glob)
+        self.assertIn(".suites.humanevalplus.functional_wilson_95[0]", error)
         diffs = [
             (bfcl, "length_finishes", ".suites.bfcl.length_finishes"),
             (bfcl["failed_task_statuses"], "bfcl_multiple_0", ".failed_task_statuses.bfcl_multiple_0"),

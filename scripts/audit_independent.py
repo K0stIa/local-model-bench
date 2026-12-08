@@ -27,7 +27,8 @@ EXCLUDED_STATUSES = ("infra_error", "timeout_cpu", "timeout_wall")
 PASS_RATES = {"pass_at_1_without_exclusions", "pass_at_1_with_exclusions"}
 PASS_DENOMINATOR = "pass_at_1_denominator_with_exclusions"
 STATUS_CLAIMS = (set(STATUSES) - {"truncated"}) | PASS_RATES | {PASS_DENOMINATOR}
-OPTIONAL_VERDICTS = STATUS_CLAIMS | {"truncated", "length_finishes"}
+WILSON_INTERVALS = {f"{key}_wilson_95" for key in PASS_RATES | {"functional", "strict"}}
+OPTIONAL_VERDICTS = STATUS_CLAIMS | WILSON_INTERVALS | {"truncated", "length_finishes"}
 COMMON_BFCL = ("simple_python", "multiple", "irrelevance")
 BFCL_CATEGORIES = (*COMMON_BFCL, "parallel", "parallel_multiple")
 SUM_FIELDS = (
@@ -394,19 +395,38 @@ def category(suite, task, source):
     return None
 
 
+def wilson_95(successes, trials):
+    """Recompute the 95% Wilson score interval directly from the raw counts."""
+    if not trials:
+        return None
+    z = 1.959963984540054  # Standard normal 97.5th percentile.
+    denominator = trials + z * z
+    center = (successes + z * z / 2) / denominator
+    radius = z * math.sqrt(successes * (trials - successes) / trials + z * z / 4) / denominator
+    low = max(0.0, center - radius) if successes else 0.0
+    high = min(1.0, center + radius) if successes < trials else 1.0
+    return [low, high]
+
+
 def count_verdicts(attempts):
     attempted = len(attempts)
     counts = Counter(attempt.status for attempt in attempts)
     included = attempted - sum(counts[status] for status in EXCLUDED_STATUSES)
+    functional = sum(attempt.functional for attempt in attempts)
+    strict = sum(attempt.strict for attempt in attempts)
     return {
         "attempted": attempted,
-        "functional": sum(attempt.functional for attempt in attempts),
-        "strict": sum(attempt.strict for attempt in attempts),
+        "functional": functional,
+        "strict": strict,
         "length_finishes": sum(attempt.record.get("finish_reason") == "length" for attempt in attempts),
         **{status: counts[status] for status in STATUSES},
         PASS_DENOMINATOR: included,
         "pass_at_1_with_exclusions": counts["pass"] / included if included else None,
         "pass_at_1_without_exclusions": counts["pass"] / attempted if attempted else None,
+        "pass_at_1_with_exclusions_wilson_95": wilson_95(counts["pass"], included),
+        "pass_at_1_without_exclusions_wilson_95": wilson_95(counts["pass"], attempted),
+        "functional_wilson_95": wilson_95(functional, attempted),
+        "strict_wilson_95": wilson_95(strict, attempted),
     }
 
 
@@ -574,11 +594,12 @@ def compare(path, published, actual, diffs, *, warnings=None, rounded_seconds=Fa
             compare(f"{path}[{index}]", declared, recomputed, diffs, warnings=warnings)
         return
     places = rounded_places(key) if rounded_seconds else None
+    proportion = key in PASS_RATES or key.rpartition("[")[0] in WILSON_INTERVALS
     if places is not None and type(published) in (int, float, Decimal) and type(actual) in (int, float):
         equal = matches_rounded(published, actual, places)
     elif type(published) in (int, float, Decimal) and type(actual) in (int, float) and (
-            key in TIME_FIELDS or key in PASS_RATES or key in RESPONSE_MEDIANS):
-        tolerance = 1e-12 if key in PASS_RATES else 1e-9
+            key in TIME_FIELDS or proportion or key in RESPONSE_MEDIANS):
+        tolerance = 1e-12 if proportion else 1e-9
         equal = math.isclose(float(published), actual, rel_tol=1e-12, abs_tol=tolerance)
     elif isinstance(published, Decimal) and type(actual) is float:
         equal = published == Decimal(str(actual))
@@ -592,14 +613,14 @@ def compare(path, published, actual, diffs, *, warnings=None, rounded_seconds=Fa
         diffs.append(f"{path}: published {left}, recomputed {right}")
 
 
-def compare_statuses(path, published, actual, diffs, *, require_truncated=False):
+def compare_verdict_details(path, published, actual, diffs, *, require_truncated=False):
     claims = STATUS_CLAIMS & published.keys()
     modern = bool(claims) or "length_finishes" in published
     if require_truncated or "truncated" in published:
         claims.add("truncated")
     if "length_finishes" in published:
         claims.add("length_finishes")
-    for key in sorted(claims):
+    for key in sorted(claims | (WILSON_INTERVALS & published.keys())):
         declared = published.get(key, MISSING)
         # Older summaries named the raw length count "truncated".
         recomputed = actual["length_finishes" if key == "truncated" and not modern else key]
@@ -618,7 +639,7 @@ def compare_categories(path, published, actual, diffs, warnings):
         declared = published.get(name, MISSING)
         counts = actual.get(name, MISSING)
         if isinstance(declared, dict) and isinstance(counts, dict):
-            compare_statuses(child, declared, counts, diffs)
+            compare_verdict_details(child, declared, counts, diffs)
             declared = {key: value for key, value in declared.items() if key not in OPTIONAL_VERDICTS}
         if isinstance(counts, dict):
             counts = {key: counts[key] for key in VERDICT_COUNTS}
@@ -748,7 +769,7 @@ def compare_publication(published, metrics, groups, diffs, warnings):
         required = {*VERDICT_COUNTS, "errors", "wall_seconds"}
         for key in sorted(required | (optional & published.keys())):
             compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs)
-        compare_statuses(path, published, actual, diffs, require_truncated=True)
+        compare_verdict_details(path, published, actual, diffs, require_truncated=True)
         compare_efficiency(path, published, groups[model, suite].attempts.values(), diffs, warnings)
         check_unverified(path, published, required | optional | OPTIONAL_VERDICTS | sections, diffs, warnings)
         return
@@ -801,7 +822,7 @@ def compare_publication(published, metrics, groups, diffs, warnings):
                 "categories", "errors", "resource_limit_exits", "provenance",
             }
             check_unverified(path, declared, known, diffs, warnings)
-            compare_statuses(path, declared, actual, diffs, require_truncated=True)
+            compare_verdict_details(path, declared, actual, diffs, require_truncated=True)
             compare_categories(f"{path}.categories", declared.get("categories", MISSING),
                                actual["categories"], diffs, warnings)
             compare_efficiency(path, declared, groups[model, suite].attempts.values(), diffs, warnings)

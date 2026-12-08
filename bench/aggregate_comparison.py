@@ -4,15 +4,16 @@ import json
 import math
 import pathlib
 import statistics
+import sys
 
-if __package__:
-    from .client import DEFAULT_SAMPLING_SEED
-    from .metrics import suite_efficiency
-    from .status import status_metrics
-else:
-    from client import DEFAULT_SAMPLING_SEED
-    from metrics import suite_efficiency
-    from status import status_metrics
+if not __package__:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from bench.client import DEFAULT_SAMPLING_SEED
+from bench.metrics import suite_efficiency
+from bench.reporting import pass_at_1_intervals
+from bench.status import status_metrics
+
 GROUPS={'coding':'code_','agents':'agent_','humaneval':'HumanEval/'}
 def distribution(values):
     v=[x for x in values if type(x) in (int,float) and math.isfinite(x)]
@@ -54,6 +55,7 @@ def summarize(rows):
         }
         output[name].update(suite_efficiency(selected))
         output[name].update(status_metrics(selected))
+        output[name].update(pass_at_1_intervals(output[name]))
     return output
 
 def main():
