@@ -2,7 +2,7 @@
 
 ## Scope
 
-- `humanevalplus`: all 164 HumanEval+ v0.1.10 tasks and all 124,253 base/plus input cases, pinned by SHA256. Full functions are requested through chat. Differential expected outputs and generated code execute only in bubblewrap. Comparison rules follow EvalPlus v0.3.1, including the polynomial residual oracle. This is an adapted protocol, not an official leaderboard submission: base/plus are combined, fixed per-task resources replace reference-relative per-input timing, and reference generation shares the sandbox budget.
+- `humanevalplus`: all 164 HumanEval+ v0.1.10 tasks and all 124,253 base/plus input cases, pinned by SHA256. Full functions are requested through chat. The reference and candidate execute in separate bubblewrap processes. The adapted protocol combines base and plus inputs, uses fixed per-task resources and follows the EvalPlus v0.3.1 comparison rules, including the polynomial residual oracle.
 - `bfcl`: fixed 100-case stratified BFCL sample. See [BFCL protocol](BFCL.md). Native tool-call outputs are inspected, never executed. The exact-alternative grader is adapted and is not the official BFCL AST evaluator.
 - `assist-mini`: 32 local synthetic read-only Home Assistant protocol cases. See [assist-mini](ASSIST_MINI.md). No real house, sensors, tokens, accounts or device actions are used. This is not an official public HA benchmark.
 
@@ -14,7 +14,27 @@ The official Newton reference for HumanEval/32 fails the official polynomial res
 
 HumanEval+ requires NumPy; this machine uses system Python 3.12 and NumPy 1.26.4. The existing sandbox's Debian BLAS alternatives links were inaccessible without `/etc`; the sandbox now sets a library path to already-mounted system BLAS/LAPACK directories instead of exposing `/etc`. No credentials or home directory are mounted. The CLI checks NumPy inside the sandbox before submitting any HumanEval+ inference request. Other operating-system layouts must pass this preflight. Launcher startup is distinguished with a pre-execution marker instead of classifying arbitrary candidate stderr as a launcher error.
 
-HumanEval+ bounds are 60 seconds CPU, 90 seconds wall and 1 GiB address space for reference plus candidate. The larger bound is necessary for extreme Tribonacci inputs and the slow canonical reference for task 139. Other coding suites retain 5 seconds CPU, 8 seconds wall and 512 MiB. Every candidate retains no network namespace access, read-only system mounts, empty environment apart from explicit safe values, 16 MiB temporary storage, process/file/output limits and fail-closed isolation. This is defense in depth, not a VM or tamper-proof Python grading.
+Each HumanEval+ process gets 60 seconds of CPU time, 90 seconds of wall time and 1 GiB of address space. The extreme Tribonacci inputs and slow canonical solutions have a separate reference budget. Other coding suites retain 5 seconds CPU, 8 seconds wall and 512 MiB. Every candidate retains no network namespace access, read-only system mounts, empty environment apart from explicit safe values, 16 MiB temporary storage, process/file/output limits and fail-closed isolation. This is defense in depth, not a VM or tamper-proof Python grading.
+
+## HumanEval+ reference cache
+
+The first evaluation of a task generates its expected outputs once. Later models and attempts reuse the entry. The default directory is `.cache/humanevalplus/`, which Git ignores. Set `BENCH_HUMANEVALPLUS_CACHE_DIR` to use a different directory or to share entries across worktrees.
+
+`score.reference_cache_key` is the SHA256 of the task ID, dataset file SHA256, grader protocol, cache format version, a digest of the generator code (the value codec and the reference template) and exact serialized inputs in base-then-plus order. Changing the generator therefore never reuses stale entries. Cache entries hold compressed, type-preserving JSON values. The cache uses a fixed gzip timestamp and verifies a payload checksum on reads. A per-key lock and atomic replacement protect concurrent runs and interrupted writes. The checksum detects corruption but does not authenticate: anyone who can write the cache directory can forge expected outputs, so keep it private to the benchmark user. The default directory must be writable; a read-only checkout makes every HumanEval+ task an `infra_error` (`reference_not_ready`), so set `BENCH_HUMANEVALPLUS_CACHE_DIR` in that case. Lock files are left in the directory.
+
+The reference process returns compressed values over a pipe with a 128 MiB capture limit (HumanEval/15 is the largest at 46 MB compressed). The host keeps the cache outside bubblewrap. The canonical solution source is supplied only for reference execution.
+
+Grading uses three sandbox runs. The reference run generates (or the cache supplies) the expected values. The candidate run executes the candidate on the inputs and only prints its encoded outputs, as a compressed stream flushed after every input (numpy scalars and subclasses become plain values; unsupported types become a marker that fails the task). The candidate never receives the expected values. If the candidate crashes or times out, the outputs it produced before that are still compared: a wrong answer before the failure is `wrong_answer` (`wrong_before_failure`), as with the earlier in-process comparison that stopped at the first mismatch; otherwise the candidate's own failure status stands. A candidate that finishes all inputs after a mismatch also uses up its remaining CPU before it is judged. Returned values are compared by their encoded type: a `Decimal`, `Fraction` or `range` result that merely compares equal to the expected value is `wrong_answer`, and a non-exact `np.float64` is compared like a `float` (previously it failed the type check).
+
+The candidate's stdout and its output chunks share one pipe, so the candidate stdout limit is the 128 MiB capture limit instead of the 1 MiB file limit of other suites; the score keeps the first 16 KB of the candidate's own stdout without the chunks. CPU, wall and memory limits are unchanged. A third, judge run receives the expected and produced outputs as read-only files and compares them with the EvalPlus rules; it never executes candidate code. It reads line by line and bounds a candidate line to twice the expected line, so a decompression bomb cannot exhaust it. A judge that cannot produce a verdict is `infra_error` with reason `judge_failed`; a candidate that prints no payload or a malformed one is `wrong_answer` (`invalid_candidate_output`); a candidate that prints more than the capture limit is `runtime_error` (`output_limit_exceeded`).
+
+The sandbox runs `python3 -I`, which ignores `PYTHONHASHSEED`, so each process hashes strings differently. All 163 differential plus-task references were generated twice in separate sandboxes on a cold cache and compared byte for byte: no byte differed. A new reference whose output order depends on iterating a set of strings would show up as a byte difference or an intermittent `wrong_answer`. The value codec accepts only the exact builtin types float, int, str, bool, None, list, tuple, dict and bytes; any other type (set, complex, NumPy values, subclasses) is a `reference_failed` `infra_error`. `bench.verify_references` exercises all 163 differential references through this path.
+
+A candidate can still `import __main__` and change its own harness, but that only changes the outputs it emits: the expected values and the comparison code are never in its process. Tests cover tampering with `__main__.compare`, `decode` and `encode`.
+
+**Margins and pre-warming.** A reference failure (timeout, unwritable cache) is `infra_error` and stops an unattended run (`error_requires_inspection`). Measured on the development host (16 cores, one task at a time), cold generation of the slowest references took 9.8 s (HumanEval/130, the Tribonacci task), 8.8 s (15) and 7.5 s (139) against the 90 s wall / 60 s CPU limits; the slowest candidate-plus-judge grade of a canonical solution was 15 s (HumanEval/130). `docs/humanevalplus-reference-evidence.tsv` lists, for every differential task, the SHA256 of the reference payload and these timings. All 163 payload hashes equal the entries of an independently generated earlier cache. Before a nightly run, warm the cache on the run's own host and cache directory with `BENCH_HUMANEVALPLUS_CACHE_DIR=... python3 -B -m bench.verify_references`; the cache directory must be writable. Lock files (`*.lock`) next to cache entries are never removed; they are empty. The cache key does not include the sandbox's Python and NumPy versions: clear the cache after upgrading them.
+
+HumanEval/32 uses the polynomial residual oracle and records a null cache key. A reference execution failure is `infra_error` with reason `reference_failed`. An unavailable sandbox or missing or invalid reference data uses `reference_not_ready`.
 
 ## Model-free checks
 
@@ -25,6 +45,18 @@ python3 -B -m bench list --suite humanevalplus
 python3 -B -m bench list --suite bfcl
 python3 -B -m bench list --suite assist-mini
 ```
+
+The reference verifier checks 164 plain HumanEval solutions, all 164 HumanEval+ solutions with the documented HumanEval/32 exception, and nine custom references.
+
+## Compare historical HumanEval+ grades
+
+Pass the original local result JSONL files to replay every stored answer against the current grader. The command uses recorded scores as the old-grader baseline and runs no inference; it does not re-run the v1 grader, so timing differences between machines also appear as differences. **No replay of the historical answers has been run yet: it needs the original raw traces.**
+
+```sh
+python3 -B -m bench.regrade_humanevalplus path/to/full-humanevalplus*.jsonl > grade-comparison.jsonl
+```
+
+Each difference includes the input file, line, task, attempt identifiers and scores with execution diagnostics. Review each difference against the stored answer and record its cause before updating any aggregate. The summary counts comparisons, differences, missing answers and new infrastructure errors. The command exits nonzero when no answers were compared or fresh grading encounters an infrastructure error. Published aggregates contain no replayable answers.
 
 ## Attempt statuses
 
@@ -45,9 +77,8 @@ The sandbox classifies outcomes in this order.
    kill that arrives once wall time has reached the CPU limit (`execution.cpu_limit_s`) is
    `timeout_cpu` with reason `cpu_limit_reached`. Any other kill is `unknown` with reason
    `ambiguous_sigkill`. This is an inference: a kill from the kernel OOM killer or another
-   source after that point would also count as `timeout_cpu`. For HumanEval+, the 60 s CPU
-   budget covers both the reference outputs and the candidate, so a slow reference adds to
-   the candidate's CPU time.
+   source after that point would also count as `timeout_cpu`. HumanEval+ scores record
+   candidate timeouts against the candidate's own budget. Reference timeouts are infrastructure errors.
 4. For a Python traceback from exit code 1, `MemoryError` or NumPy's allocation exception is
    `oom`. An `AssertionError` is `wrong_answer`. `SyntaxError`, `IndentationError`, and
    `TabError` are `format_error`. Other candidate failures are `runtime_error`, including
@@ -80,8 +111,8 @@ the HumanEval/163 exits recorded in `results/public-20261107` (137 at 60.03–60
 gemma26, laguna, qwen27 and gemma12) are `timeout_cpu`. The expanded
 publication audit requires complete, unique task coverage and rejects any row with a
 runner or transport error, including recorded `infra_error` rows. The expanded export includes `failed_task_statuses`
-and status labels beside recorded resource-limit exits. Re-grading stored responses
-(WOR-295) is still needed to recover the full stderr/stdout of historical failures.
+and status labels beside recorded resource-limit exits. Replaying the stored responses can provide
+fresh execution diagnostics for those attempts.
 
 ## Run procedure
 
