@@ -14,13 +14,8 @@ class ExactTests(unittest.TestCase):
     def test_mcnemar_matches_scipy_and_statsmodels_exact_reference_values(self):
         from bench.stats import mcnemar
 
-        # scipy and statsmodels are not installed here, so these values are NOT
-        # copied from their output. They are the closed form both libraries
-        # document for the exact test, 2 * Binomial(n, 0.5).cdf(min(b, c)) capped
-        # at 1 (scipy.stats.binomtest(k, n, 0.5) and statsmodels' mcnemar(exact=True)
-        # agree with it), written out by hand: 0/6 -> 2/64, 1/7 -> 2*9/256, etc.
-        # test_exact_binomial_matches_brute_force_sums checks the same formula
-        # against integer sums. Re-check with scipy where it is available.
+        # Hand-written closed-form values: 2 * Binomial(n, 0.5).cdf(min(b, c)) capped at 1
+        # (0/6 -> 2/64, 1/7 -> 2*9/256, ...). Library output is in the next test.
         for b, c, expected in [(0, 0, 1), (4, 4, 1), (4, 5, 1),
                                (0, 6, 0.03125), (1, 7, 0.0703125),
                                (3, 14, 0.012725830078125), (10, 20, 0.09873714670538902)]:
@@ -31,7 +26,7 @@ class ExactTests(unittest.TestCase):
     def test_matches_statsmodels_exact_mcnemar_fixture(self):
         from bench.stats import mcnemar
 
-        # Generated with statsmodels 0.15.0 mcnemar(table, exact=True) and checked equal to
+        # Regenerate with tests/fixtures/generate_mcnemar_reference.py. Generated with statsmodels 0.15.0 mcnemar(table, exact=True) and checked equal to
         # scipy 1.18.1 binomtest(min(b, c), b + c, 0.5); these are library output, not our formula.
         for b, c, expected in (
             (0, 0, 1.0), (0, 1, 1.0), (1, 0, 1.0), (3, 14, 0.012725830078125), (5, 5, 1.0),

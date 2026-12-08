@@ -54,7 +54,7 @@ def _compare(args):
         print(f'warning: {warning}', file=sys.stderr)
 
     if args.json:
-        bases = {'majority': 'task_majority_over_seeds', 'seed': 'task_majority_over_repeats'}
+        bases = {'majority': 'task_majority_over_seeds_and_repeats', 'seed': 'task_majority_over_repeats'}
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
                                unevaluable=row.unevaluable, test_basis=bases.get(row.analysis))
                           for row in comparisons], indent=2))
