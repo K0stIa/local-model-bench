@@ -120,6 +120,86 @@ Proportions for the Paired-Sample Design,” *Biometrics* 43(1), 207–211.
 Published aggregate results alone lack the paired observations and repeated
 seeds needed to apply the claim rule.
 
+## Compare result files
+
+Pass one local JSONL file per model from the same suite. Include all models in
+the planned comparison so Holm uses the full set of pairs.
+
+```sh
+python3 -m bench compare A.jsonl B.jsonl
+python3 -m bench compare A.jsonl B.jsonl C.jsonl --json
+```
+
+Each pair shows `b` (A alone passes), `c` (B alone passes), the exact `p`, the
+Holm-adjusted `p_holm`, and `Δ` (A minus B in percentage points). The command
+reports `significant` when `p_holm < 0.05`, and `not established` otherwise.
+This verdict covers only the McNemar condition of the claim rule. Apply the
+seed-interval condition separately when it applies. `compare` does not yet
+report counts by status or the sensitivity analysis with ambiguous outcomes
+excluded; recompute those separately.
+
+The command pairs attempts by task ID, sampling seed, and repeat index. For
+legacy rows it uses the seed from the request, result row, or manifest, in
+that order. The manifest can identify the seed through a unique planned seed
+for that task and repeat, or through a run-wide seed. When no source records
+a sampling seed, the command uses the harness default of 42.
+The manifest's task-selection seed does not enter the pairing key. A missing
+repeat index means 0. Supply one final result per attempt after applying the
+recorded retry policy. The command rejects duplicate result keys.
+
+The command scores `score.status` and legacy fields using the primary scoring
+rules above. It counts a planned attempt with a missing result and no recorded
+cause as FAIL. It excludes attempts left unrun after a recorded infrastructure
+or run-budget stop: the model did not fail those tasks, the harness stopped
+before it could try them. This is a rule of `compare`, added in WOR-297, and
+not part of the WOR-289 scoring list above: a model that exhausts a shared,
+order-dependent time budget is not scored as failing the tasks it never saw.
+Confirm it before relying on a budget-stopped run. Because a task must be retained on every seed, a budget stop during a later seed also removes those tasks from the claim seed's row; `dropped` on that row shows it and rows with more than 5% dropped are marked `underpowered / incomplete`. A run that spends the whole `--budget` therefore
+shows a large `dropped` count and the `underpowered / incomplete` flag instead
+of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
+for legacy files, the declared task IDs, seeds, and repeat count. Legacy
+planned keys can use sampling seeds observed in the results when the manifest
+has none.
+
+For each pair, the command retains tasks with a matched attempt on every
+shared seed. An exclusion on either side of a matched attempt drops the task
+from all of that pair's analyses. Repeats without a matched key are omitted.
+The dropped count uses the union of task IDs in the two files, including
+planned tasks. More than 5% dropped triggers `underpowered / incomplete`.
+With no retained tasks the pair is unevaluable, `Δ` is unavailable, and `p=1`
+keeps the pair in the Holm family.
+
+With several seeds the command reports each seed and two summaries over the
+matched attempts. Per-seed results with repeats and the aggregate `majority`
+result use one vote per task, with PASS requiring more than half the attempts
+to pass. The `mean` result reports only the average difference between the
+models' per-task pass fractions (every task has equal weight). It is
+descriptive: it has no counts, p-value or verdict, because the majority test
+can point the other way. Holm runs separately across all model pairs for each
+seed and for the majority summary.
+
+With an even number of attempts a tie is FAIL, so with two seeds the majority
+result means "passes on both". `Δ` for per-seed rows with repeats and for the
+majority row is a difference of majority-vote pass rates, not of raw pass
+rates; only the `mean` row averages raw pass fractions.
+
+Every pair gets one row per seed plus the majority row, and Holm corrects only
+across pairs. To stop anyone picking the seed that came out significant,
+`--primary-seed N` (default: the first sampling seed all manifests agree on,
+else 42, else the smallest seed; independent of file order) marks that seed's rows `CLAIM` (`role: "claim"` in JSON); all other
+rows are `sensitivity`. Only the claim rows support the protocol's claim.
+
+Two files with no sampling seed in common cannot be paired and are an error.
+`compare` warns on stderr when two manifests plan different task sets or use
+different protocols; check `dropped` before trusting such a comparison. An
+unknown `score.status` is an error, and a legacy `"error": null` is not a
+runner error. `unevaluable` marks pairs with no retained task in the JSON
+output. `compare` warns when a file has planned attempts with no result and no
+recorded stop: a run killed halfway is scored FAIL for those attempts, not
+excluded. It also warns when a file has no manifest suite.
+The protocol's claim uses the designated primary seed with one outcome per
+task. The other seed results and summaries describe sensitivity to sampling.
+
 ## Monte-Carlo verification (seed 289, 10,000 repeats)
 
 Regenerate the planning tables and run the Monte Carlo check from the repo root.

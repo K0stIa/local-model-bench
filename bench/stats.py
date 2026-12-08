@@ -1,0 +1,331 @@
+"""Exact paired comparisons of benchmark JSONL runs."""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from itertools import combinations, product
+import json
+from pathlib import Path
+from typing import Iterable
+
+from .client import DEFAULT_SAMPLING_SEED
+from .status import Status
+
+
+ALPHA = 0.05
+Attempt = tuple[str, int, int]
+Outcome = bool | None  # None is an excluded attempt.
+PairedTasks = dict[str, list[tuple[bool, bool]]]
+
+
+def exact_binomial_test(k: int, n: int) -> float:
+    """Return the two-sided p-value for Binomial(n, 0.5)."""
+    if type(k) is not int or type(n) is not int or not 0 <= k <= n:
+        raise ValueError('require integer counts 0 <= k <= n')
+    # Sum the binomial coefficients as integers before dividing by 2**n.
+    # Starting with floating-point mass 2**(-n) underflows for large n.
+    tail = min(k, n - k)
+    if tail == n // 2:
+        return 1.0
+    coefficient = cumulative = 1
+    for i in range(1, tail + 1):
+        coefficient = coefficient * (n - i + 1) // i
+        cumulative += coefficient
+    return (2 * cumulative) / (1 << n)
+
+
+def mcnemar(b: int, c: int) -> float:
+    """Return the exact two-sided McNemar p-value for discordant counts b, c."""
+    if type(b) is not int or type(c) is not int or min(b, c) < 0:
+        raise ValueError('discordant counts must be nonnegative integers')
+    return exact_binomial_test(b, b + c)
+
+
+def holm(pvalues: Iterable[float]) -> list[float]:
+    """Return Holm-adjusted p-values in the input order."""
+    values = list(pvalues)
+    if any(not 0 <= p <= 1 for p in values):
+        raise ValueError('p-values must be between 0 and 1')
+    adjusted = [0.0] * len(values)
+    running_max = 0.0
+    for rank, index in enumerate(sorted(range(len(values)), key=values.__getitem__)):
+        running_max = max(running_max, (len(values) - rank) * values[index])
+        adjusted[index] = min(1.0, running_max)
+    return adjusted
+
+
+@dataclass
+class Run:
+    path: Path
+    suite: str | None
+    attempts: dict[Attempt, Outcome]
+    planned_tasks: frozenset[str] = frozenset()
+    protocol: str | None = None
+    first_seed: int | None = None  # first entry of the manifest's sampling_seeds, if any
+    unrecorded: int = 0  # planned attempts with no result and no recorded stop (scored FAIL)
+
+    @property
+    def seeds(self) -> set[int]:
+        return {seed for _, seed, _ in self.attempts}
+
+
+@dataclass
+class Comparison:
+    file_a: str
+    file_b: str
+    analysis: str
+    sampling_seed: int | None
+    b: int | None
+    c: int | None
+    p: float | None
+    delta_pp: float | None
+    retained: int
+    dropped: int
+    p_holm: float | None = 1.0
+    role: str = 'sensitivity'  # 'claim' for the primary seed, otherwise 'sensitivity'
+
+    @property
+    def unevaluable(self) -> bool:
+        return not self.retained
+
+    @property
+    def verdict(self) -> str:
+        """The mean summary is descriptive: it has no test, so no verdict."""
+        if self.p_holm is None:
+            return 'descriptive'
+        return 'significant' if self.p_holm < ALPHA else 'not established'
+
+    @property
+    def incomplete(self) -> bool:
+        return self.dropped * 20 > self.retained + self.dropped
+
+
+def _status_outcome(status: object, where: str) -> Outcome:
+    """Score one recorded status: PASS, FAIL, or None when excluded (infra_error)."""
+    if status not in tuple(Status):
+        raise ValueError(f'{where}: unknown score.status {status!r}')
+    return None if status == Status.INFRA_ERROR else status == Status.PASS
+
+
+def _attempt_key(task: str, seed: int, repeat: int) -> Attempt:
+    if not isinstance(task, str) or not task:
+        raise ValueError('expected a task ID')
+    if type(seed) is not int or type(repeat) is not int or repeat < 0:
+        raise ValueError('expected an integer sampling seed and nonnegative integer repeat')
+    return task, seed, repeat
+
+
+def _manifest_seeds(manifest: dict,
+                    fallback: Iterable[int] = (DEFAULT_SAMPLING_SEED,)) -> list[int]:
+    if 'sampling_seeds' in manifest:
+        return manifest['sampling_seeds']
+    seed = (manifest.get('generation') or {}).get('seed')
+    if seed is None:
+        seed = (manifest.get('profile') or {}).get('seed')
+    return list(fallback) if seed is None else [seed]
+
+
+def read_run(path: Path) -> Run:
+    """Read one run and score missing planned attempts using its stop reason."""
+    manifest = {}
+    attempts: dict[Attempt, Outcome] = {}
+    planned_seeds: dict[tuple[str, int], set[int]] = {}
+    missing_outcome: Outcome = False
+    unrecorded = 0
+    with path.open(encoding='utf-8') as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError('expected a JSON object')
+                if row.get('type') == 'manifest':
+                    if manifest or attempts:
+                        raise ValueError('expected one manifest before the result rows')
+                    manifest = row
+                    for entry in manifest.get('attempts', []):
+                        task, seed, repeat = _attempt_key(entry.get('task'), entry.get('seed'),
+                                                          entry.get('repeat', 0))
+                        planned_seeds.setdefault((task, repeat), set()).add(seed)
+                    continue
+                if row.get('type') == 'stop' and row.get('reason') in (
+                    'error_requires_inspection', 'time_budget',
+                ):
+                    missing_outcome = None
+                    continue
+                if row.get('type') != 'result':
+                    continue
+
+                task, repeat = row.get('task'), row.get('repeat', 0)
+                seed = row.get('sampling_seed')
+                if seed is None:
+                    seed = (row.get('request') or {}).get('seed', row.get('seed'))
+                if seed is None:
+                    seeds = planned_seeds.get((task, repeat)) or _manifest_seeds(manifest)
+                    if len(seeds) != 1:
+                        raise ValueError('result row is missing its sampling seed')
+                    seed = next(iter(seeds))
+                key = _attempt_key(task, seed, repeat)
+                if key in attempts:
+                    raise ValueError(f'duplicate attempt {key!r}')
+
+                score = row.get('score', {})
+                if 'status' in score:
+                    attempts[key] = _status_outcome(score['status'], 'result row')
+                else:
+                    # A legacy runner error is an infrastructure failure; "error": null is not.
+                    attempts[key] = None if row.get('error') is not None else score.get('functional_pass') is True
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError(f'{path}:{number}: {exc}') from exc
+
+    try:
+        if 'attempts' in manifest:
+            planned = ((task, seed, repeat) for (task, repeat), seeds in planned_seeds.items()
+                       for seed in seeds)
+        elif 'task_ids' in manifest:
+            observed = {seed for _, seed, _ in attempts}
+            seeds = _manifest_seeds(manifest, observed or (DEFAULT_SAMPLING_SEED,))
+            planned = (_attempt_key(task, seed, repeat) for task, seed, repeat in product(
+                manifest['task_ids'], seeds, range(manifest.get('repeat', 1)),
+            ))
+        else:
+            planned = ()
+        for key in planned:
+            if key not in attempts:
+                unrecorded += missing_outcome is False
+            attempts.setdefault(key, missing_outcome)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError(f'{path}: invalid manifest: {exc}') from exc
+    suite = manifest.get('suite')
+    if suite is not None and not isinstance(suite, str):
+        raise ValueError(f'{path}: expected a suite name in the manifest')
+    return Run(path, suite, attempts, planned_tasks=frozenset(manifest.get('task_ids') or ()),
+               protocol=manifest.get('protocol'), unrecorded=unrecorded,
+               first_seed=(_manifest_seeds(manifest, ())[:1] or [None])[0])
+
+
+def pair_tasks(a: Run, b: Run) -> dict[int, PairedTasks]:
+    """Pair by task, sampling seed and repeat on a common retained task set."""
+    by_seed: dict[int, PairedTasks] = {seed: {} for seed in a.seeds & b.seeds}
+    excluded = set()
+    for key in a.attempts.keys() & b.attempts.keys():
+        task, seed, _ = key
+        left, right = a.attempts[key], b.attempts[key]
+        if left is None or right is None:
+            excluded.add(task)
+        else:
+            by_seed[seed].setdefault(task, []).append((left, right))
+
+    if not by_seed:
+        return by_seed
+    retained = set.intersection(*(set(tasks) for tasks in by_seed.values())) - excluded
+    return {seed: {task: tasks[task] for task in retained} for seed, tasks in by_seed.items()}
+
+
+def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
+                   tasks: PairedTasks, total: int) -> Comparison:
+    a_only = b_only = 0
+    mean_gap = Fraction(0)
+    descriptive = analysis == 'mean'
+    for attempts in tasks.values():
+        left, right = zip(*attempts)
+        left_passes, right_passes = sum(left), sum(right)
+        count = len(attempts)
+        left_pass, right_pass = 2 * left_passes > count, 2 * right_passes > count
+        a_only += left_pass and not right_pass
+        b_only += right_pass and not left_pass
+        if descriptive:
+            mean_gap += Fraction(left_passes - right_passes, count)
+    gap = mean_gap if descriptive else a_only - b_only
+    retained = len(tasks)
+    delta = float(100 * gap / retained) if retained else None
+    if descriptive:
+        # The mean gap has no test of its own; running McNemar on majority votes
+        # would pair a mean Δ with a verdict that can point the other way.
+        return Comparison(str(a.path), str(b.path), analysis, seed, None, None, None, delta,
+                          retained, total - retained, p_holm=None)
+    return Comparison(str(a.path), str(b.path), analysis, seed, a_only, b_only,
+                      mcnemar(a_only, b_only), delta, retained, total - retained)
+
+
+def default_primary_seed(runs: list[Run]) -> int | None:
+    """The manifests' common first sampling seed, else 42 if present, else the smallest seed.
+
+    Independent of the order of the files: when the manifests disagree about the first seed the
+    default falls back to 42 / the smallest seed (and `comparability_warnings` says so).
+    """
+    seeds = set().union(*(run.seeds for run in runs))
+    firsts = {run.first_seed for run in runs if run.first_seed is not None}
+    if len(firsts) == 1 and firsts <= seeds:
+        return firsts.pop()
+    return DEFAULT_SAMPLING_SEED if DEFAULT_SAMPLING_SEED in seeds else min(seeds, default=None)
+
+
+def compare_runs(runs: list[Run], primary_seed: int | None = None) -> list[Comparison]:
+    """Compare all unordered run pairs, applying Holm within each analysis.
+
+    Only the primary seed's rows are marked `claim`; every other row is `sensitivity`.
+    """
+    if len(runs) < 2:
+        raise ValueError('compare requires at least two JSONL files')
+    if len({run.suite for run in runs if run.suite is not None}) > 1:
+        raise ValueError('compare requires runs from the same suite')
+
+    for a, b in combinations(runs, 2):
+        if not a.seeds & b.seeds:
+            raise ValueError(f'{a.path} and {b.path} share no sampling seed '
+                             f'({sorted(a.seeds)} vs {sorted(b.seeds)}); the runs cannot be paired')
+    seeds = sorted(set().union(*(run.seeds for run in runs)))
+    families = {(analysis, None): [] for analysis in ('majority', 'mean')} if len(seeds) > 1 else {}
+    families.update({('seed', seed): [] for seed in seeds or [None]})
+    for a, b in combinations(runs, 2):
+        by_seed = pair_tasks(a, b)
+        total = len({task for task, _, _ in a.attempts.keys() | b.attempts.keys()})
+        aggregate: PairedTasks = {}
+        if len(seeds) > 1:
+            for tasks in by_seed.values():
+                for task, attempts in tasks.items():
+                    aggregate.setdefault(task, []).extend(attempts)
+        for (analysis, seed), family in families.items():
+            tasks = by_seed.get(seed, {}) if analysis == 'seed' else aggregate
+            family.append(_compare_tasks(a, b, analysis, seed, tasks, total))
+
+    if primary_seed is None:
+        primary_seed = default_primary_seed(runs)
+    elif primary_seed not in seeds:
+        raise ValueError(f'--primary-seed {primary_seed} is not a sampling seed of any run ({seeds})')
+    comparisons = []
+    for (analysis, seed), family in families.items():
+        if analysis == 'seed' and seed == primary_seed:
+            for comparison in family:
+                comparison.role = 'claim'
+        if family and family[0].p is None:
+            comparisons.extend(family)
+            continue
+        for comparison, adjusted in zip(family, holm(row.p for row in family)):
+            comparison.p_holm = adjusted
+            comparisons.append(comparison)
+    return comparisons
+
+
+def comparability_warnings(runs: list[Run]) -> list[str]:
+    """Describe differences that make a pairing suspect (different tasks or protocols)."""
+    warnings = []
+    if len({run.first_seed for run in runs if run.first_seed is not None}) > 1:
+        warnings.append('manifests list different first sampling seeds; the default claim seed is '
+                        f'{default_primary_seed(runs)} (pass --primary-seed to choose)')
+    for run in runs:
+        if run.unrecorded:
+            warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '
+                            'recorded stop (a crashed run?); scored FAIL')
+        if run.suite is None:
+            warnings.append(f'{run.path}: no manifest suite, so the suites cannot be checked')
+    for a, b in combinations(runs, 2):
+        if a.planned_tasks and b.planned_tasks and a.planned_tasks != b.planned_tasks:
+            warnings.append(f'{a.path} and {b.path} planned different task sets '
+                            f'({len(a.planned_tasks - b.planned_tasks)} only in the first, '
+                            f'{len(b.planned_tasks - a.planned_tasks)} only in the second)')
+        if a.protocol != b.protocol and None not in (a.protocol, b.protocol):
+            warnings.append(f'{a.path} and {b.path} used different protocols '
+                            f'({a.protocol!r} vs {b.protocol!r})')
+    return warnings
