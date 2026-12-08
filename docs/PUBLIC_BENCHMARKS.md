@@ -89,12 +89,14 @@ Use a dedicated loopback server, one model and one request at a time. Verify pro
 
 ```sh
 python3 -B -m bench run --endpoint http://127.0.0.1:18081/v1 \
-  --model MODEL --suite humanevalplus --limit 164 --seed 42 \
+  --model MODEL --suite humanevalplus --limit 164 --selection-seed 42 --sampling-seeds 42 \
   --profile profiles/standard-2048.json --runtime-manifest sanitized-runtime.json \
   --timeout 180 --budget 10800 --output LOCAL_RESULTS/full-humanevalplus.jsonl
 ```
 
 Use `--limit 3` for smoke, `--suite bfcl --limit 100`, and `--suite assist-mini --limit 32`. Profile selection must respect each model's supported native reasoning behavior. The comparison order is Qwen35, Gemma26, Laguna, GPT-OSS. GPT-OSS native low reasoning with 4096 output tokens is a separate compute track from the 2048-token nonthinking models.
+
+The published audit expects selection seed 42, a temperature-0 request seeded with 42, and one attempt per task. For a sampling sweep, use the regular run report and keep the sweep separate from the published control. [Sampling seeds and repeats](../README.md#sampling-seeds-and-repeats)
 
 Record actual GGUF and runtime hashes, runtime version, flags, quantization, context, KV, backend, MTP status, sampling, seed, token budget, reasoning mode, NumPy version and measured total elapsed time. CLI `wall_s` is successful response latency, not total benchmark time including grading. `time.wall_s` is the same latency summed across every request a task makes. `tokens` is copied from response `usage` (null when that object is absent). Prefill and decode seconds come from `timings.prompt_ms` and `timings.predicted_ms` when present. `--estimate-tokens` may add a labeled `/tokenize` estimate; it is not usage and is not included in token totals. Raw outputs stay local; publish only audited aggregates. No new model scores are claimed by this implementation document.
 

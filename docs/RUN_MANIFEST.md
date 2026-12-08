@@ -95,6 +95,10 @@ to the existing run metadata. [Complete manifest JSON Schema](../bench/manifest_
 - `generation` contains the generation settings sent to the endpoint,
   including harness defaults for temperature, sampling seed, and
   `max_tokens`. Settings omitted from the request use server defaults.
+  With a single sampling seed, `generation.seed` is that seed. With several
+  (`--sampling-seeds 1,2,3`), it is `null` and `attempts[].seed` is
+  authoritative. `selection_seed` and `sampling_seeds` record the WOR-299 seed
+  plan; `seed` equals `selection_seed`.
 - `attempts` lists planned attempts in execution order. Each entry identifies
   the task, zero-based repeat, and sampling seed. The top-level `seed`
   controls task selection. Result rows identify attempts actually submitted.
