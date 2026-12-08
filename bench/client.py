@@ -43,9 +43,12 @@ def _check_slots(root):
         if not isinstance(health,dict) or type(health.get('slots_processing')) is not int or health['slots_processing']<0:raise RuntimeError('Cannot verify idle state; enable --slots on isolated benchmark server')
         if health['slots_processing']:raise RuntimeError('Server busy')
 
-def build_body(model,task,profile):
+def generation_settings(profile):
     if set(profile)&{'model','messages','tools','stream'}:raise ValueError('Profile cannot override model/messages/tools/stream')
-    body={'model':model,'temperature':0,'seed':42,'max_tokens':1200,**profile,
+    return {'temperature': 0, 'seed': 42, 'max_tokens': 1200, **profile}
+
+def build_body(model,task,profile):
+    body={'model':model,**generation_settings(profile),
           'messages':[{'role':'system','content':task.get('system',SYSTEM)}]+task['messages']}
     if 'tools' in task:body['tools']=task['tools']
     return body

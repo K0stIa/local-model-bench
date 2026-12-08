@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local Model Bench complete run manifest",
+  "type": "object",
+  "required": [
+    "type", "manifest_version", "created_utc", "model", "endpoint", "suite",
+    "task_ids", "profile", "seed", "repeat", "timeout", "budget", "protocol",
+    "generation", "attempts", "runtime_manifest", "runtime_manifest_sha256",
+    "dataset_sha256", "python", "sandbox_python", "numpy", "platform",
+    "source_sha256", "git_commit", "git_dirty"
+  ],
+  "properties": {
+    "type": {"type": "string", "const": "manifest"},
+    "manifest_version": {"type": "integer", "const": 1},
+    "created_utc": {"$ref": "#/$defs/text"},
+    "model": {"$ref": "#/$defs/text"},
+    "endpoint": {"$ref": "#/$defs/text"},
+    "suite": {"$ref": "#/$defs/text"},
+    "task_ids": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "profile": {"type": "object"},
+    "seed": {"type": "integer", "description": "Task selection seed."},
+    "repeat": {"$ref": "#/$defs/positive_integer"},
+    "timeout": {"type": "number", "exclusiveMinimum": 0},
+    "budget": {"type": "number", "exclusiveMinimum": 0},
+    "protocol": {"$ref": "#/$defs/text"},
+    "generation": {
+      "type": "object",
+      "description": "Generation settings sent in the API request.",
+      "required": ["temperature", "seed", "max_tokens"],
+      "properties": {
+        "temperature": {"type": "number"},
+        "seed": {"type": "integer"},
+        "max_tokens": {"$ref": "#/$defs/positive_integer"},
+        "top_k": {"type": "integer"},
+        "top_p": {"type": "number"},
+        "min_p": {"type": "number"},
+        "repeat_last_n": {"type": "integer"},
+        "repeat_penalty": {"type": "number"},
+        "presence_penalty": {"type": "number"},
+        "frequency_penalty": {"type": "number"},
+        "reasoning_effort": {"$ref": "#/$defs/text"},
+        "chat_template_kwargs": {
+          "type": "object",
+          "properties": {"enable_thinking": {"type": "boolean"}}
+        }
+      }
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["task", "repeat", "seed"],
+        "properties": {
+          "task": {"$ref": "#/$defs/text"},
+          "repeat": {"type": "integer", "minimum": 0},
+          "seed": {"type": "integer"}
+        }
+      }
+    },
+    "runtime_manifest": {"$ref": "#/$defs/runtime"},
+    "runtime_manifest_sha256": {"$ref": "#/$defs/sha256"},
+    "dataset_sha256": {
+      "type": "object",
+      "required": ["humaneval", "humanevalplus", "bfcl", "assist-mini"],
+      "properties": {
+        "humaneval": {"$ref": "#/$defs/sha256"},
+        "humanevalplus": {"$ref": "#/$defs/sha256"},
+        "bfcl": {"$ref": "#/$defs/sha256"},
+        "assist-mini": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "python": {"$ref": "#/$defs/text"},
+    "sandbox_python": {"type": ["string", "null"], "minLength": 1},
+    "numpy": {"type": ["string", "null"], "minLength": 1},
+    "platform": {"$ref": "#/$defs/text"},
+    "source_sha256": {"$ref": "#/$defs/sha256"},
+    "git_commit": {"$ref": "#/$defs/git_commit"},
+    "git_dirty": {"type": "boolean"}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "positive_integer": {"type": "integer", "minimum": 1},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "git_commit": {"type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"},
+    "runtime": {
+      "type": "object",
+      "required": [
+        "model_file", "sha256", "size_bytes", "quantization", "revision",
+        "runtime_version", "runtime_binary_sha256", "llama_cpp_commit", "backend",
+        "build_flags", "mesa_radv_version", "flags", "kv", "mtp",
+        "sampling_defaults", "reasoning_mode", "chat_template"
+      ],
+      "properties": {
+        "model_file": {"$ref": "#/$defs/text"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size_bytes": {"$ref": "#/$defs/positive_integer"},
+        "quantization": {"$ref": "#/$defs/text"},
+        "revision": {"$ref": "#/$defs/text"},
+        "runtime_version": {"$ref": "#/$defs/text"},
+        "runtime_binary_sha256": {"$ref": "#/$defs/sha256"},
+        "llama_cpp_commit": {"$ref": "#/$defs/git_commit"},
+        "backend": {"$ref": "#/$defs/text"},
+        "build_flags": {
+          "type": "object",
+          "required": ["GGML_VULKAN"],
+          "properties": {"GGML_VULKAN": {"type": "boolean"}}
+        },
+        "mesa_radv_version": {"$ref": "#/$defs/text"},
+        "flags": {
+          "type": "object",
+          "required": ["ctx_size", "slots", "flash_attention", "batch_size", "ubatch_size", "n_gpu_layers"],
+          "properties": {
+            "ctx_size": {"$ref": "#/$defs/positive_integer"},
+            "slots": {"$ref": "#/$defs/positive_integer"},
+            "flash_attention": {"type": "boolean"},
+            "batch_size": {"$ref": "#/$defs/positive_integer"},
+            "ubatch_size": {"$ref": "#/$defs/positive_integer"},
+            "n_gpu_layers": {"type": "integer", "minimum": -1}
+          }
+        },
+        "kv": {
+          "type": "object",
+          "required": ["k", "v"],
+          "properties": {"k": {"$ref": "#/$defs/text"}, "v": {"$ref": "#/$defs/text"}}
+        },
+        "mtp": {
+          "type": "object",
+          "required": ["mode", "draft_min", "draft_max"],
+          "properties": {
+            "mode": {"$ref": "#/$defs/text"},
+            "draft_min": {"type": "integer", "minimum": 0},
+            "draft_max": {"type": "integer", "minimum": 0}
+          }
+        },
+        "sampling_defaults": {
+          "type": "object",
+          "required": [
+            "samplers", "top_k", "top_p", "min_p", "repeat_last_n",
+            "repeat_penalty", "presence_penalty", "frequency_penalty"
+          ],
+          "properties": {
+            "samplers": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+            "top_k": {"type": "integer"},
+            "top_p": {"type": "number"},
+            "min_p": {"type": "number"},
+            "repeat_last_n": {"type": "integer"},
+            "repeat_penalty": {"type": "number"},
+            "presence_penalty": {"type": "number"},
+            "frequency_penalty": {"type": "number"}
+          }
+        },
+        "reasoning_mode": {"$ref": "#/$defs/text"},
+        "chat_template": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}
