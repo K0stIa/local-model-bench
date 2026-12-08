@@ -84,6 +84,8 @@ Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/rea
 
 ## Fair comparisons
 
+Use the [statistical comparison protocol and sample-size tables](docs/STATISTICS.md) to plan new runs and decide when to claim a model difference.
+
 Each result row includes `score.status`. The report counts every status and prints pass@1
 with and without infrastructure errors and confirmed timeouts in the denominator. See the
 [status definitions and report fields](docs/PUBLIC_BENCHMARKS.md#attempt-statuses).
