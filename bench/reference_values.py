@@ -22,6 +22,12 @@ def _pack(value):
         return {'dict': [[_pack(key), _pack(item)] for key, item in value.items()]}
     if kind is bytes:
         return {'bytes': value.hex()}
+    if kind.__module__ == 'numpy':
+        import numpy as np
+
+        if isinstance(value, np.generic) and value.dtype.kind in 'biufcMm':
+            dtype = value.dtype
+            return {'numpy': [dtype.char, dtype.str, value.tobytes().hex()]}
     raise TypeError(f'Unsupported reference value type: {kind.__name__}')
 
 
@@ -37,6 +43,20 @@ def _unpack_tag(tagged):
         return dict(value)
     if tag == 'bytes':
         return bytes.fromhex(value)
+    if tag == 'numpy':
+        import numpy as np
+
+        dtype_char, dtype_spec, raw = value
+        if (type(dtype_char) is not str or len(dtype_char) != 1
+                or type(dtype_spec) is not str or len(dtype_spec) > 32):
+            raise ValueError('Invalid NumPy scalar dtype')
+        dtype = np.dtype(dtype_spec if dtype_char in 'Mm' else dtype_char)
+        if dtype.kind not in 'biufcMm' or dtype.char != dtype_char or dtype.str != dtype_spec:
+            raise ValueError('Unsupported NumPy scalar dtype')
+        data = bytes.fromhex(raw)
+        if len(data) != dtype.itemsize:
+            raise ValueError('Incorrect NumPy scalar byte length')
+        return np.frombuffer(data, dtype=dtype)[0]
     raise ValueError(f'Unknown reference value tag: {tag}')
 
 

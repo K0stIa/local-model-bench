@@ -86,6 +86,9 @@ def reference_calls(execute):
 
 class ReferenceCacheTests(unittest.TestCase):
     def setUp(self):
+        versions = patch.object(humanevalplus, '_sandbox_versions', return_value=('3.12.0', '2.0.0'))
+        versions.start()
+        self.addCleanup(versions.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.cache = Path(directory.name)
@@ -470,7 +473,8 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
             score = humanevalplus.grade(fixture, {'content': 'def solve(x): return x + 1'})
         self.assertEqual(score['status'], 'infra_error')
         self.assertEqual(score['execution']['status_reason'], 'reference_failed')
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1]['capture_reference'])
         self.assertTrue(list(self.cache.glob('*.ref')) == [])
 
     def test_reference_is_generated_in_its_own_sandbox_run(self):
@@ -478,14 +482,16 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
         real = humanevalplus.execute
 
         def spy(source, **kwargs):
-            calls.append('candidate' if 'reference_ready' in kwargs else
-                         'reference' if kwargs.get('capture_reference') else 'judge')
+            phase = ('probe' if 'platform.python_version()' in source else
+                     'candidate' if 'reference_ready' in kwargs else
+                     'reference' if kwargs.get('capture_reference') else 'judge')
+            calls.append(phase)
             return real(source, **kwargs)
 
         with patch.object(humanevalplus, 'execute', side_effect=spy):
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
-        self.assertEqual(calls, ['reference', 'candidate', 'judge', 'candidate', 'judge'])
+        self.assertEqual(calls, ['probe', 'reference', 'candidate', 'judge', 'candidate', 'judge'])
 
 
 class ReferenceCaptureTests(unittest.TestCase):

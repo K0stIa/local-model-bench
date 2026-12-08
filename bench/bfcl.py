@@ -6,7 +6,7 @@ import math
 import pathlib
 import re
 
-from .bfcl_ast import ast_checker
+from .bfcl_ast import ast_checker, missing_array_items
 from .status import Status
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'bfcl'
@@ -119,22 +119,29 @@ def _all_match(calls, expected):
 UNDECODABLE_NOTE = 'undecodable_arguments_counted_as_no_call'
 
 
-def _has_undecodable_arguments(raw_calls):
-    """True when plain json.loads, as upstream uses, fails on some call's arguments.
-
-    Duplicate keys and NaN/Infinity decode with plain json.loads, so they do not count.
-    """
+def _native_calls(raw_calls):
     for call in raw_calls:
-        function = call.get('function') if isinstance(call, dict) else None
-        arguments = function.get('arguments') if isinstance(function, dict) else None
-        if isinstance(arguments, str) and len(arguments) <= 1024 * 1024:
-            try:
-                json.loads(arguments)
-            except (ValueError, RecursionError):
-                # Upstream treats any exception from json.loads as "no function call":
-                # invalid JSON, too-deep nesting, and integers over the digit limit.
-                return True
-    return False
+        if call.get('type') != 'function':
+            raise ValueError('Expected a native function call')
+        function = call['function']
+        name = function['name']
+        arguments = function['arguments']
+        if not isinstance(name, str) or not isinstance(arguments, str) or len(arguments) > 1024 * 1024:
+            raise ValueError('Invalid native function name or arguments')
+        yield name, arguments
+
+
+def _irrelevance_no_call(result, native_calls):
+    """Return a pass when the upstream decoder yields no usable call list."""
+    passed = dict(result, status=Status.PASS, functional_pass=True,
+                  official_ast_pass=True, official_ast_error=None)
+    try:
+        parameters = [json.loads(arguments) for _, arguments in native_calls]
+    except (ValueError, RecursionError):
+        return dict(passed, official_ast_note=UNDECODABLE_NOTE)
+    if any(not isinstance(value, dict) for value in parameters):
+        return passed
+    return None
 
 
 def grade(task, message):
@@ -150,32 +157,29 @@ def grade(task, message):
             raw_calls = []
         if not isinstance(raw_calls, list) or len(raw_calls) > 100:
             return result
-        if task.get('category') == 'irrelevance' and _has_undecodable_arguments(raw_calls):
-            # Upstream decodes every call's arguments with json.loads before any
-            # check. When one raises, its relevance runner sees no function call,
-            # which passes irrelevance regardless of the other calls.
-            return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
-                        official_ast_error=None, official_ast_note=UNDECODABLE_NOTE)
+        native_calls = _native_calls(raw_calls)
+        if task.get('category') == 'irrelevance' and raw_calls:
+            native_calls = list(native_calls)
+            no_call = _irrelevance_no_call(result, native_calls)
+            if no_call is not None:
+                return no_call
         calls = []
-        for call in raw_calls:
-            if call.get('type') != 'function':
-                return result
-            function = call['function']
-            name = function['name']
-            arguments = function['arguments']
-            if not isinstance(name, str) or not isinstance(arguments, str) or len(arguments) > 1024 * 1024:
-                return result
+        for name, arguments in native_calls:
             args = json.loads(arguments, object_pairs_hook=_unique_object,
                               parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
             if not isinstance(args, dict):
                 return result
             mapping = task.get('name_mapping')
+            original_name = (mapping or {}).get(name, name)
             if mapping is not None and name not in mapping:
-                return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
-                    'type': 'simple_function_checker:wrong_func_name',
-                    'details': ['Function name is absent from the advertised tools.'],
-                })
-            calls.append(((mapping or {}).get(name, name), args))
+                if task.get('category') not in ('parallel', 'parallel_multiple'):
+                    return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
+                        'type': 'simple_function_checker:wrong_func_name',
+                        'details': ['Function name is absent from the advertised tools.'],
+                    })
+                # An unadvertised name can coincide with an original name that needed normalization.
+                original_name = None
+            calls.append((original_name, args))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return result
 
@@ -185,6 +189,13 @@ def grade(task, message):
         answers = source['ground_truth']
         category = task.get('category', 'simple_python')
         descriptions = [] if category == 'irrelevance' else source['question']['function']
+        for description in descriptions:
+            path = next(missing_array_items(description['parameters']), None)
+            if path is not None:
+                return dict(result, status=Status.INFRA_ERROR, official_ast_error={
+                    'type': 'task_data_error:missing_array_items',
+                    'details': [f"Function {description['name']!r} has no 'items' at {path!r}."],
+                })
     except (TypeError, KeyError):
         return dict(result, status=Status.INFRA_ERROR, official_ast_error={
             'type': 'task_data_error', 'details': ['BFCL task is missing its reference or function schema.'],

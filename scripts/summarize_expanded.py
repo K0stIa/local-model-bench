@@ -14,7 +14,7 @@ from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
 from bench.reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals, wilson_95_bounds
-from bench.status import Status, result_status, status_metrics
+from bench.status import Status, candidate_execution, result_status, status_metrics
 from bench.suites import load_suite
 
 MODELS = ('qwen35', 'gemma26', 'laguna', 'gptoss20', 'qwen27', 'gemma12')
@@ -114,7 +114,7 @@ def audit(root):
             failed = {r['task']: result_status(r) for r in results if not r['score']['functional_pass']}
             resource_exits = []
             for row in results:
-                execution = row['score'].get('execution', {})
+                execution = candidate_execution(row['score'])
                 if execution.get('returncode') not in (None, 0, 1):
                     resource_exits.append({
                         'task': row['task'], 'status': result_status(row),

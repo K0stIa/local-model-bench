@@ -58,18 +58,23 @@ The loader verifies that digest before using it. No network is needed at run tim
 `official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
 failure type and details. `strict_pass` also requires an assistant-role message
 with string or null content and either valid calls or nonempty response text.
-An empty response can satisfy functional irrelevance. As in upstream's
-relevance runner, irrelevance also passes when a tool call's arguments are not
-valid JSON, because upstream's decoder then finds no call. Duplicate keys and
-`NaN` still count as a call, as they decode with plain `json.loads`. Such a pass
-carries `official_ast_note: "undecodable_arguments_counted_as_no_call"`, and the
-regrade report repeats the note. The rule covers string arguments that are not
-valid JSON (including `""`; `"{}"` is a call with no arguments). Any exception from `json.loads` (syntax, nesting too deep, an
-integer over Python's digit limit) counts as undecodable. This rule is an inference from
-upstream's relevance runner, which is not part of the pinned reference files, so its path and
-hash are not recorded here. This port is stricter than upstream in three cases: arguments that
-are not strings and arguments over 1 MiB are `format_error`, not "no call", and on relevant
-categories a call whose arguments repeat a key is a `format_error` (upstream keeps the last value). Because
+An empty response can satisfy functional irrelevance. The pinned upstream
+relevance runner counts a nonempty decoded list as a call only when every
+argument string decodes to an object. `"{}"` is a call; `"null"`, scalars and
+arrays make the entire list count as no call. A decode failure (including empty
+or malformed JSON, excessive nesting, or Python's integer digit limit) also
+passes irrelevance and records `official_ast_note: "undecodable_arguments_counted_as_no_call"`.
+Objects with duplicate keys or nested `NaN` still count as calls for irrelevance.
+Relevant categories retain strict JSON argument validation, including rejection
+of duplicate keys and nonfinite JSON constants.
+
+The harness validates the native envelope before applying this rule. It returns
+`format_error` for a non-null legacy `function_call`, non-list `tool_calls`,
+malformed call entries (including missing or wrong `type`, missing or malformed
+`function`, and missing or non-string names or arguments), more than 100 calls,
+or argument strings longer than 1,048,576 characters. The upstream oracle starts
+at the projected name/argument pairs: it does not enforce these envelope and
+size checks, and projection or decode errors count as no call. Because
 `functional_pass` for BFCL now comes from the official AST checker, BFCL results
 under `bfcl-native-tool-calls-ast-v2` are not comparable to earlier adapted-protocol
 results; `scripts/summarize_expanded.py` refuses to combine models with different
@@ -78,6 +83,15 @@ legacy `function_call` fails both checks. If the legacy adapted grader raises,
 `adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
 attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
 raw verdicts retain the checks of the received message.
+
+The entire shipped dataset and the harness's seed-42 selection of 100 cases
+both cover 175 function descriptions; neither contains an array, list, or tuple
+schema missing `items`. On relevant cases, the grader reports such a missing
+schema field as `infra_error` with type `task_data_error:missing_array_items`.
+Unadvertised names remain unmatchable. In parallel categories, the checker
+reports `parallel_function_checker_no_order:cannot_find_match` for an unmatched
+call at the expected count, and `parallel_function_checker_no_order:wrong_count`
+when the count differs.
 
 Report each category separately alongside the 100-case micro-average. The
 sample gives each category equal weight. Public cases may be present in training data.
@@ -119,13 +133,17 @@ reviewing their disagreements.
 reference answers, corrupt calls, the two score fields in runner JSONL, and the
 re-grade command with synthetic traces.
 
-To repeat the independent comparison on ten seeded cases and additional
-argument type and value changes, set
-`BFCL_UPSTREAM_CHECKER` to the pinned `ast_checker.py` in a local Gorilla checkout
-and run the same test command. The comparison checks the source hash before
-running the upstream Python checker on decoded calls. For irrelevance it checks
-the separate BFCL no-call rule. The comparison was last run against Gorilla
-commit `6ea5797` on 2026-12-08 for PR #10 and found no differences.
+To repeat the independent comparison on eight seeded relevant cases and
+additional argument type and value changes, set `BFCL_UPSTREAM_CHECKER` to the
+pinned `ast_checker.py` in a local Gorilla checkout and run the same test
+command. The comparison checks the source hash before running the upstream
+Python checker on decoded calls. It also compares the error labels for parallel
+calls to unadvertised tools. `python3 -B -m unittest tests.test_bfcl_relevance`
+compares native-message verdicts against the pinned relevance runner, format
+helpers, and OpenAI function-calling decoder vendored in
+`tests/upstream_bfcl_relevance.py`. Snippet hashes are checked offline. When the
+original files are available alongside the upstream checker or in the flat
+`BFCL_UPSTREAM_EXTRA_DIR`, the tests also check exact source substrings.
 
 The 100 native reference messages produced two differences from the adapted
 grader. In `multiple_119`, the AST checker accepts scalar fields inside the

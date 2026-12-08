@@ -182,6 +182,30 @@ class CompareTests(unittest.TestCase):
         proc = self.compare(*paths, output_json=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('not established (unevaluable, underpowered / incomplete)', proc.stdout)
+        self.assertIn('Holm family size is 15 (implicit', proc.stderr)
+        self.assertTrue(all((row['family_size'], row['family_size_source']) == (15, 'implicit')
+                            for row in rows))
+
+    def test_explicit_matching_family_size_uses_holm(self):
+        a = self.write_run('A', [result(str(i), 'pass') for i in range(8)])
+        b = self.write_run('B', [result(str(i), 'wrong_answer') for i in range(8)])
+        c = self.write_run('C', [result(str(i), 'infra_error') for i in range(8)])
+        proc = self.compare(a, b, c, '--family-size', 3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = json.loads(proc.stdout)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]['p_holm'], 3 * 0.0078125)
+        self.assertTrue(all((row['family_size'], row['family_size_source']) == (3, 'explicit')
+                            for row in rows))
+
+    def test_explicit_mismatched_family_size_exits_with_usage_error(self):
+        a = self.write_run('A', [result('task', 'pass')])
+        b = self.write_run('B', [result('task', 'pass')])
+        proc = self.compare(a, b, '--family-size', 3)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, '')
+        self.assertIn('--family-size 3 does not match the unordered pair count of 1 from 2 input files',
+                      proc.stderr)
 
     def test_score_statuses_override_legacy_fields_and_only_infrastructure_drops(self):
         statuses = ['pass', 'wrong_answer', 'runtime_error', 'format_error', 'timeout_cpu',

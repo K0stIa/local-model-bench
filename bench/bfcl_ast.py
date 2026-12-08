@@ -27,6 +27,17 @@ def _failure(error_type, detail):
     return {'valid': False, 'error_type': error_type, 'error': [detail]}
 
 
+def missing_array_items(schema, path=()):
+    if isinstance(schema, dict):
+        if schema.get('type') in ('array', 'list', 'tuple') and 'items' not in schema:
+            yield path
+        for key, value in schema.items():
+            yield from missing_array_items(value, (*path, key))
+    elif isinstance(schema, list):
+        for index, value in enumerate(schema):
+            yield from missing_array_items(value, (*path, index))
+
+
 def ast_checker(func_descriptions, calls, possible_answers, category):
     """Check lists of one-key call dictionaries in their original BFCL names."""
     if category == 'irrelevance':

@@ -4,6 +4,7 @@ Adapted chat protocol and fixed OS limits, not the official EvalPlus runner.
 """
 import base64
 import fcntl
+from functools import lru_cache
 import gzip
 import hashlib
 import inspect
@@ -22,11 +23,11 @@ from .status import Status
 
 ROOT = Path(__file__).resolve().parent.parent
 SHA256 = '272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101'
-PROTOCOL = 'humanevalplus-full-inputs-chat-differential-v2'
+PROTOCOL = 'humanevalplus-full-inputs-chat-differential-v3'
 REFERENCE_READY = 'REFERENCE_READY'
 REFERENCE_PAYLOAD = b'REFERENCE_PAYLOAD '
 CANDIDATE_PAYLOAD = b'CANDIDATE_PAYLOAD '
-CHUNK = re.compile(re.escape(CANDIDATE_PAYLOAD) + rb'([A-Za-z0-9+/=]+)\n')
+CHUNK = re.compile(rb'^' + re.escape(CANDIDATE_PAYLOAD) + rb'([A-Za-z0-9+/=]+)\n', re.MULTILINE)
 UNSUPPORTED = 'UNSUPPORTED'
 JUDGE_VERDICT = 'JUDGE_VERDICT '
 CACHE_FORMAT = 1
@@ -59,7 +60,7 @@ def compare(out, expected, atol):
     exact = out == expected
     if atol == 0 and is_floats(expected): atol = 1e-6
     if not exact and atol != 0:
-        assert type(out) == type(expected)
+        assert type(out) is type(expected)
         if isinstance(expected, (list,tuple)): assert len(out)==len(expected)
         assert np.allclose(out,expected,rtol=1e-7,atol=atol)
     else: assert exact
@@ -72,9 +73,26 @@ def _generator_digest():
     return hashlib.sha256((VALUE_CODEC + _GENERATOR_SOURCE).encode('utf-8')).hexdigest()
 
 
+@lru_cache(maxsize=1)
+def _sandbox_versions(launcher):
+    check = launcher(
+        'import platform, numpy\nprint("sandbox_python", platform.python_version())\n'
+        'print("numpy", numpy.__version__)',
+        **LIMITS,
+    )
+    versions = dict(line.split(' ', 1) for line in (check.get('stdout') or '').splitlines()
+                    if line.startswith(('sandbox_python ', 'numpy ')))
+    if not check['passed'] or not versions.get('sandbox_python') or not versions.get('numpy'):
+        raise RuntimeError('Sandbox Python/NumPy version probe failed: '
+                           + (check.get('stderr') or str(check.get('status'))))
+    return versions['sandbox_python'], versions['numpy']
+
+
 def _cache_key(task_id, serialized_inputs):
+    python_version, numpy_version = _sandbox_versions(execute)
     identity = reference_values.encode(
-        [task_id, SHA256, PROTOCOL, CACHE_FORMAT, _generator_digest(), serialized_inputs],
+        [task_id, SHA256, PROTOCOL, CACHE_FORMAT, _generator_digest(),
+         python_version, numpy_version, serialized_inputs],
     )
     return hashlib.sha256(identity.encode('ascii')).hexdigest()
 
@@ -102,15 +120,12 @@ def _write_cache(path, key, payload):
 
 
 def _reference_failure(reason, execution=None, detail=None):
-    execution = dict(execution or {})
-    execution.setdefault('stdout', '')
-    execution.setdefault('stderr', '')
+    failure = dict(status=Status.INFRA_ERROR, status_reason=reason, passed=False)
+    if execution is not None:
+        failure['reference'] = dict(execution)
     if detail:
-        execution['stderr'] = detail
-    if execution.get('status'):
-        execution['reference_status'] = execution['status']
-    execution.update(status=Status.INFRA_ERROR, status_reason=reason, passed=False)
-    return None, execution
+        failure['stderr'] = detail
+    return None, failure
 
 
 def _generate_reference(row, serialized_inputs, count):
@@ -156,43 +171,77 @@ print({REFERENCE_PAYLOAD.decode('ascii')!r} + base64.b64encode(packed.getvalue()
 _GENERATOR_SOURCE = inspect.getsource(_generate_reference)
 
 
-def _reference_outputs(row, serialized_inputs, count, key):
-    directory = Path(os.environ.get('BENCH_HUMANEVALPLUS_CACHE_DIR') or CACHE_DIR)
+def cache_directory():
+    return Path(os.environ.get('BENCH_HUMANEVALPLUS_CACHE_DIR') or CACHE_DIR)
+
+
+def _mkdir_private(directory):
+    try:
+        directory.mkdir(mode=0o700)
+    except FileNotFoundError:
+        _mkdir_private(directory.parent)
+        _mkdir_private(directory)
+    except FileExistsError:
+        if not directory.is_dir():
+            raise
+        return
+    else:
+        # mkdir applies the umask, even to the owner's permissions.
+        directory.chmod(0o700)
+
+
+def prepare_cache(directory):
+    _mkdir_private(directory)
+    mode = directory.stat().st_mode
+    if mode & 0o022:
+        raise PermissionError(f'{directory}: cache directory is group/world-writable')
+    if not mode & 0o200:
+        raise PermissionError(f'{directory}: cache directory has no owner write permission')
+
+
+def _reference_outputs(row, serialized_inputs, count, key, directory):
     path = directory / f'{key}.ref'
     try:
         payload = _read_cache(path, key)
         if payload is not None:
-            return payload, None
-        directory.mkdir(parents=True, exist_ok=True)
+            return payload, None, True
         with path.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             payload = _read_cache(path, key)
             if payload is not None:
-                return payload, None
+                return payload, None, True
             payload, failure = _generate_reference(row, serialized_inputs, count)
             if failure is None:
                 _write_cache(path, key, payload)
-            return payload, failure
+            return payload, failure, False
     except (OSError, RuntimeError) as error:
-        return _reference_failure('reference_not_ready', detail=str(error))
+        _, failure = _reference_failure('reference_not_ready', detail=str(error))
+        return None, failure, False
 
 
-NORMALIZE = '''
-import numpy as np
+def _task_reference(task, inputs, serialized_inputs, directory):
+    key = None
+    try:
+        prepare_cache(directory)
+        key = _cache_key(task['id'], serialized_inputs)
+    except (OSError, RuntimeError) as error:
+        _, failure = _reference_failure('reference_not_ready', detail=str(error))
+        return key, None, failure, False
+    payload, failure, cached = _reference_outputs(
+        task['source'], serialized_inputs, len(inputs), key, directory,
+    )
+    return key, payload, failure, cached
 
-def normalize(value):
-    """Plain JSON-able twin of a candidate output: numpy scalars and subclasses become base types."""
-    if isinstance(value, np.generic): value = value.item()
-    if isinstance(value, bool): return bool(value)
-    if isinstance(value, int): return int(value)
-    if isinstance(value, float): return float(value)
-    if isinstance(value, str): return str(value)
-    if isinstance(value, bytes): return bytes(value)
-    if isinstance(value, tuple): return tuple(normalize(item) for item in value)
-    if isinstance(value, list): return [normalize(item) for item in value]
-    if isinstance(value, dict): return {normalize(key): normalize(item) for key, item in value.items()}
-    return value
-'''
+
+def warm_reference(task, directory):
+    row = task['source']
+    if row['entry_point'] == 'find_zero':
+        return 'no reference needed', None
+    inputs = row['base_input'] + row['plus_input']
+    _, _, failure, cached = _task_reference(task, inputs, reference_values.encode(inputs), directory)
+    if failure is not None:
+        return 'failed', failure
+    return ('already cached' if cached else 'generated'), None
 
 
 def _candidate_source(row, serialized_inputs, code):
@@ -201,7 +250,8 @@ def _candidate_source(row, serialized_inputs, code):
     The compressed output stream is flushed after every input, so a crash or timeout still leaves
     every earlier output for the judge (a wrong answer before the failure stays `wrong_answer`).
     """
-    return VALUE_CODEC + NORMALIZE + f'''
+    frame_start = '\n' + CANDIDATE_PAYLOAD.decode('ascii')
+    return VALUE_CODEC + f'''
 import base64, copy, gzip
 
 inputs = decode({serialized_inputs!r})
@@ -211,7 +261,7 @@ entry = {row['entry_point']!r}
 class Sink:
     def write(self, data):
         if data:
-            print({CANDIDATE_PAYLOAD.decode('ascii')!r} + base64.b64encode(data).decode('ascii'), flush=True)
+            print({frame_start!r} + base64.b64encode(data).decode('ascii'), flush=True)
         return len(data)
 
     def flush(self):
@@ -225,7 +275,7 @@ with gzip.GzipFile(fileobj=Sink(), mode='wb', compresslevel=4, mtime=0) as strea
     for args in inputs:
         out = candidate[entry](*copy.deepcopy(args))
         try:
-            line = encode(normalize(out))
+            line = encode(out)
         except Exception:
             line = {UNSUPPORTED!r}
         stream.write(line.encode('ascii') + b'\\n')
@@ -311,10 +361,9 @@ def _judge(row, expected, produced):
 def _differential_grade(row, serialized_inputs, code, expected):
     execution = execute(_candidate_source(row, serialized_inputs, code), **LIMITS,
                         reference_ready=REFERENCE_READY, capture_reference=True,
-                        capture_failure=(Status.RUNTIME_ERROR, 'output_limit_exceeded'))
+                        capture_failure=(Status.RUNTIME_ERROR, 'output_limit_exceeded'),
+                        candidate_chunk_prefix=CANDIDATE_PAYLOAD)
     captured = execution.pop('captured_stdout', None) or b''
-    # Keep the candidate's own diagnostics without the output chunks.
-    execution['stdout'] = CHUNK.sub(b'', captured)[:16000].decode(errors='replace')
     started = execution['status'] != Status.INFRA_ERROR
     if not started or (not execution['passed'] and execution['status'] not in CANDIDATE_FAILURES):
         return execution
@@ -354,8 +403,7 @@ def grade(task, msg):
         execution = execute(_find_zero_source(row, serialized_inputs, code), **LIMITS,
                             reference_ready=REFERENCE_READY)
     else:
-        key = _cache_key(task['id'], serialized_inputs)
-        payload, execution = _reference_outputs(row, serialized_inputs, len(inputs), key)
+        key, payload, execution, _ = _task_reference(task, inputs, serialized_inputs, cache_directory())
         if execution is None:
             execution = _differential_grade(row, serialized_inputs, code, payload)
     return {
