@@ -262,7 +262,9 @@ class LiveSandboxStatusTests(unittest.TestCase):
 
 class ProtocolStatusTests(unittest.TestCase):
     def test_bfcl_preserves_pass_semantics_and_reports_format_wrong_and_infra(self):
-        task = {'source': {'ground_truth': [{'f': {'x': [1]}}]}, 'name_mapping': {'f': 'f'}}
+        task = {'source': {'ground_truth': [{'f': {'x': [1]}}], 'question': {'function': [
+            {'name': 'f', 'parameters': {'properties': {'x': {'type': 'integer'}}, 'required': ['x']}},
+        ]}}, 'name_mapping': {'f': 'f'}}
         for args, name, expected in (('{"x":1}', 'f', 'pass'), ('{"x":2}', 'f', 'wrong_answer'),
                                      ('{"x":1}', 'unknown', 'wrong_answer'),
                                      ('{"x":', 'f', 'format_error'), ('[]', 'f', 'format_error'),
@@ -274,6 +276,17 @@ class ProtocolStatusTests(unittest.TestCase):
                 self.assertEqual(score['functional_pass'], expected == 'pass')
                 self.assertFalse(score['strict_pass'])
         self.assertEqual(bfcl.grade({}, {})['status'], 'infra_error')
+
+    def test_bfcl_checker_exception_fails_attempt_without_stopping_run(self):
+        task = {'source': {'ground_truth': [{'f': {'x': [1]}}], 'question': {'function': [
+            {'name': 'f', 'parameters': {'properties': {'x': {'type': 'integer'}}, 'required': ['x']}},
+        ]}}, 'name_mapping': {'f': 'f'}}
+        msg = {'tool_calls': [{'type': 'function', 'function': {'name': 'f', 'arguments': '{"x":1}'}}]}
+        with patch('bench.bfcl.ast_checker', side_effect=TypeError('boom')):
+            score = bfcl.grade(task, msg)
+        self.assertEqual(score['status'], 'wrong_answer')
+        self.assertEqual(score['official_ast_error']['type'], 'checker_exception')
+        self.assertFalse(score['functional_pass'])
 
     def test_assist_mini_preserves_pass_semantics_and_reports_format_wrong_and_infra(self):
         task = {'response_mode': 'json', 'expected': {'x': 1}}

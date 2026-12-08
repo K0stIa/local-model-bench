@@ -1,8 +1,9 @@
 # Fixed BFCL sample
 
-This suite is an **adapted BFCL-derived comparison**, not an official BFCL
-leaderboard score. It uses 100 single-turn Python cases from BFCL v4 at
+This local comparison uses 100 single-turn Python cases and the Python AST
+scoring rules from BFCL v4 at
 [Gorilla commit 6ea57973c7a6097fd7c5915698c54c17c5b1b6c8](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard).
+The subset and native tool-call protocol differ from the full leaderboard evaluation.
 The upstream Apache-2.0 license is preserved in `data/bfcl/LICENSE`.
 
 ## Frozen selection
@@ -32,34 +33,63 @@ The loader verifies that digest before using it. No network is needed at run tim
 - Python schema types `dict`, `float`, `list`, and `tuple` are converted to JSON
   Schema `object`, `number`, `array`, and `array`, respectively.
 - Responses must use native `tool_calls` with JSON object argument strings.
-  Python-call text, Markdown or calls embedded in prose are not interpreted.
-- Expected argument alternatives are matched using exact JSON structural
-  equality. Booleans are not numbers. Numeric integer/float equivalents are
-  accepted; strings are case-sensitive and arrays are order-sensitive.
-- An empty-string alternative allows an argument to be omitted, matching BFCL's
-  optional-argument convention. Unexpected arguments and functions fail.
-- Parallel calls require an exact one-to-one multiset match. Bipartite matching
-  handles overlapping alternatives without greedy-order dependence. Missing or
-  extra calls fail. No-call irrelevance responses pass regardless of explanation.
-- Duplicate JSON keys, malformed calls, non-object arguments and non-finite
-  numeric constants are rejected. Arguments are parsed as data only.
+  The grader parses arguments as data, rejects duplicate JSON keys and malformed
+  calls, and restores the original function names before checking.
+- The port in `bench/bfcl_ast.py` uses the original Python schemas. It checks
+  required arguments, allows integers for float parameters as upstream does,
+  and applies BFCL's string normalization and value checks. Optional arguments
+  in the reference can be omitted when their alternatives include `""`.
+- Parallel calls must match the expected count. BFCL greedily takes the first
+  unmatched call for each expected answer. Distinct calls can arrive in any
+  order. With overlapping alternatives, the order can affect the verdict.
+  Irrelevance requires zero calls regardless of explanation.
+- The adapted checker continues to score the same decoded calls. It uses exact
+  JSON structural equality with numeric integer/float equivalence and a
+  one-to-one bipartite match for parallel calls.
 
-The official BFCL evaluator includes additional language parsing and
-normalization behavior which this deliberately conservative grader does not
-implement. Differences can lower or change measured accuracy. The functional field reports the structural call criterion; strict pass also
-requires an assistant-role message with string/null content and either valid
-calls or nonempty response text. Empty responses can satisfy functional no-call
-irrelevance but never strict formatting. Non-null deprecated `function_call`
-responses fail both criteria rather than being mistaken for no-call answers.
-Neither criterion claims semantic explanation correctness, real-world agent
-safety or full BFCL coverage. Report each category separately alongside the 100-case
-micro-average. The equal category weights do not reproduce the full dataset's
-category proportions. Public cases may be present in training data.
+**The official AST verdict drives `functional_pass`** under protocol
+`bfcl-native-tool-calls-ast-v2`. The score stores both raw verdicts as
+`official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
+failure type and details. `strict_pass` also requires an assistant-role message
+with string or null content and either valid calls or nonempty response text.
+An empty response can satisfy functional irrelevance. A non-null legacy
+`function_call` fails both checks. The runner still marks length-limited
+attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
+raw verdicts retain the checks of the received message.
+
+Report each category separately alongside the 100-case micro-average. The
+sample gives each category equal weight. Public cases may be present in training data.
+
+## Re-grade saved responses
+
+Pass one or more raw benchmark JSONL files to the re-grade command. It reads
+`response.choices[0].message` and compares a fresh AST score with the recorded
+adapted score. It reads `adapted_pass` when present and uses the historical
+`functional_pass` field for legacy traces. It applies the length-finish override
+to both verdicts and writes per-model counts and one row per disagreement.
+
+```sh
+python3 -B -m bench.bfcl_regrade TRACE.jsonl MORE-TRACES.jsonl > bfcl-disagreements.md
+```
+
+Use the disagreement rows to locate each task and repeat in the source traces.
+The six-model report still contains the historical adapted scores. Re-grading
+and review of its model-level disagreements require the six models' raw responses.
 
 ## Model-free checks
 
-`python3 -B -m unittest discover -s tests -p test_bfcl.py -v` checks fixed
-selection, schema conversion, optional arguments, malformed outputs, duplicate
-keys, one-to-one matching, no-call cases, every selected reference answer,
-negative function-name mutations, and the synthetic system prompt. These are
-checks of the adapter, not model benchmark results.
+`python3 -B -m unittest discover -s tests -p test_bfcl.py -v` checks all 100
+reference answers, corrupt calls, the two score fields in runner JSONL, and the
+re-grade command with synthetic traces.
+
+To repeat the independent comparison on ten seeded cases, set
+`BFCL_UPSTREAM_CHECKER` to the pinned `ast_checker.py` in a local Gorilla checkout
+and run the same test command. The comparison checks the source hash before
+running the upstream Python checker on decoded calls. For irrelevance it checks
+the separate BFCL no-call rule.
+
+The 100 native reference messages produced two differences from the adapted
+grader. In `multiple_119`, the AST checker accepts scalar fields inside the
+`conditions` dictionaries. In `parallel_multiple_65`, it accepts scalar values
+inside `budget`. In both cases the pinned answers encode allowed dictionary
+values as lists, which the adapted checker compared directly with the response.

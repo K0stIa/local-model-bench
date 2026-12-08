@@ -3,7 +3,7 @@
 ## Scope
 
 - `humanevalplus`: all 164 HumanEval+ v0.1.10 tasks and all 124,253 base/plus input cases, pinned by SHA256. Full functions are requested through chat. Differential expected outputs and generated code execute only in bubblewrap. Comparison rules follow EvalPlus v0.3.1, including the polynomial residual oracle. This is an adapted protocol, not an official leaderboard submission: base/plus are combined, fixed per-task resources replace reference-relative per-input timing, and reference generation shares the sandbox budget.
-- `bfcl`: fixed 100-case stratified BFCL sample. See [BFCL protocol](BFCL.md). Native tool-call outputs are inspected, never executed. The exact-alternative grader is adapted and is not the official BFCL AST evaluator.
+- `bfcl`: fixed 100-case stratified BFCL sample. The pinned Python BFCL AST checker scores native tool-call outputs as data. The run records the legacy exact-alternative verdict alongside the AST verdict. See [BFCL protocol](BFCL.md).
 - `assist-mini`: 32 local synthetic read-only Home Assistant protocol cases. See [assist-mini](ASSIST_MINI.md). No real house, sensors, tokens, accounts or device actions are used. This is not an official public HA benchmark.
 
 ## Validation discoveries

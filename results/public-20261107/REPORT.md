@@ -21,7 +21,7 @@ GPT-OSS is a separate native-low reasoning track with a 4096-token ceiling. All 
 
 ## BFCL: native tool-call compatibility
 
-The frozen sample has 20 cases in each category. Calls are scored as data and never executed. This uses an adapted exact-alternative grader, not the official BFCL AST evaluator.
+The frozen sample has 20 cases in each category. Calls are scored as data and never executed. The table records the adapted exact-alternative verdicts from the November runs. A disagreement table against the current AST grader requires the raw responses from those runs. See the [BFCL re-grade procedure](../../docs/BFCL.md#re-grade-saved-responses).
 
 | Model | Simple /20 | Multiple-choice tools /20 | Irrelevance /20 | Parallel /20 | Parallel-multiple /20 | Common zero/one-call cases /60 | Full native-stack result /100 |
 |---|---:|---:|---:|---:|---:|---:|---:|
