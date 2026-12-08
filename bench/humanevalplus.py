@@ -12,6 +12,7 @@ from .sandbox import execute
 ROOT = Path(__file__).resolve().parent.parent
 SHA256 = '272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101'
 PROTOCOL = 'humanevalplus-full-inputs-chat-differential-v1'
+REFERENCE_READY = 'REFERENCE_READY'
 
 
 def load():
@@ -55,14 +56,15 @@ def grade(task, msg):
     if row['entry_point'] != 'find_zero':
         source += 'reference={}\nexec(compile('+repr(row['prompt']+row['canonical_solution'])+',"reference","exec"),reference)\n'
         source += 'expected=[reference[entry](*copy.deepcopy(inp)) for inp in inputs]\n'
-    source += 'print("REFERENCE_READY",flush=True)\ncandidate={}\nexec(compile('+repr(code)+',"candidate","exec"),candidate)\n'
+    source += f'print("\\n" + {REFERENCE_READY!r}, flush=True)\n'
+    source += 'candidate={}\n'
+    source += 'exec(compile('+repr(code)+',"candidate","exec"),candidate)\n'
     source += 'for i,inp in enumerate(inputs):\n    out=candidate[entry](*copy.deepcopy(inp))\n'
     if row['entry_point'] == 'find_zero':
         source += '    assert abs(sum(coeff*math.pow(out,j) for j,coeff in enumerate(inp[0]))) <= atol\n'
     else:
         source += '    atol=compare(out,expected[i],atol)\n'
-    score = execute(source, timeout=90, cpu_seconds=60, memory_mib=1024)
-    if 'REFERENCE_READY' not in score['stdout']:
-        raise RuntimeError('HumanEvalPlus reference setup failed: '+str({k:v for k,v in score.items() if k!='stderr'})+' '+score['stderr'][-500:])
-    return {'functional_pass':score['passed'], 'strict_pass':score['passed'] and strict,
-            'execution':score, 'input_cases':len(inputs)}
+    score = execute(source, timeout=90, cpu_seconds=60, memory_mib=1024,
+                    reference_ready=REFERENCE_READY)
+    return {'status': score['status'], 'functional_pass': score['passed'],
+            'strict_pass': score['passed'] and strict, 'execution': score, 'input_cases': len(inputs)}

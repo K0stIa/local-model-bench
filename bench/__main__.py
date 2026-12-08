@@ -11,6 +11,7 @@ from .client import build_body, complete, count_tokens, ensure_idle, validate_en
 from .core import select_tasks
 from .metadata import git_state, source_digest
 from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .status import Status, status_metrics
 from .suites import grade, load_suite
 
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
@@ -25,10 +26,11 @@ def _report(path):
         'functional': sum(bool(row.get('score', {}).get('functional_pass')) for row in scores),
         'strict': sum(bool(row.get('score', {}).get('strict_pass')) for row in scores),
         'errors': sum('error' in row for row in scores),
-        'truncated': sum(row.get('finish_reason') == 'length' for row in scores),
+        'length_finishes': sum(row.get('finish_reason') == 'length' for row in scores),
         'wall_seconds': sum(row['wall_s'] for row in scores),
         'tokens': efficiency['tokens'],
         'time': efficiency['time'],
+        **status_metrics(scores),
     }
     print(json.dumps(payload, indent=2))
 
@@ -190,9 +192,14 @@ def _run(args):
                     record['response'] = result
                     choice = result['choices'][0]
                     record['finish_reason'] = choice.get('finish_reason')
-                    record['score'] = grade(task, choice['message'])
-                    if record['finish_reason'] == 'length':
-                        record['score'].update(functional_pass=False, strict_pass=False, truncated=True)
+                    score = record['score'] = grade(task, choice['message'])
+                    if score['status'] == Status.INFRA_ERROR:
+                        execution = score.get('execution', {})
+                        reason = execution.get('status_reason', 'Grader infrastructure failure')
+                        record['error'] = (reason + ' ' + execution.get('stderr', '')[-500:]).rstrip()
+                    elif record['finish_reason'] == 'length':
+                        score.update(functional_pass=False, strict_pass=False, truncated=True,
+                                     status=Status.TRUNCATED)
                     if args.estimate_tokens and record['tokens']['source'] is None:
                         record['token_estimate'] = _estimate(
                             endpoint, args.timeout, body['messages'], choice.get('message'),
@@ -200,6 +207,8 @@ def _run(args):
                 except Exception as exc:
                     _record_failure(record, tick)
                     record['error'] = str(exc)
+                    record['score'] = dict(functional_pass=False, strict_pass=False,
+                                           status=Status.INFRA_ERROR)
                 emit(record)
                 progress = {
                     'task': record.get('task'),

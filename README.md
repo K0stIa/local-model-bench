@@ -86,6 +86,10 @@ Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/rea
 
 Use the [statistical comparison protocol and sample-size tables](docs/STATISTICS.md) to plan new runs and decide when to claim a model difference.
 
+Each result row includes `score.status`. The report counts every status and prints pass@1
+with and without infrastructure errors and confirmed timeouts in the denominator. See the
+[status definitions and report fields](docs/PUBLIC_BENCHMARKS.md#attempt-statuses).
+
 Record GGUF URL/revision/hash/quantization, runtime version, backend, context, GPU offload, KV types, sampling, max_tokens and reasoning mode. Copy only an allowlist of parameters, never entire private configuration. Local JSONL output contains exact requests/responses, profile, IDs, seed, timing, commit/dirty flag and harness source SHA256. `--runtime-manifest sanitized.json` embeds a separate manifest and its SHA256; runtime provenance is null without it. Keep an additional `runtime-manifest.json` beside each run. Audit results before any publication.
 
 Do not force an always-thinking model into unsupported non-thinking mode. Profiles are explicit JSON files. LFM needs a larger max_tokens budget and native reasoning. `profiles/nonthinking.json` is only for models supporting enable_thinking; `reasoning-low.json` is for compatible endpoints. Native-default imposes no model-specific flags.

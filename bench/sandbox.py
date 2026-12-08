@@ -5,6 +5,8 @@ unpatched host kernel is safe against arbitrary hostile machine code.
 """
 import os, pathlib, resource, shutil, signal, subprocess, tempfile, time, secrets, sysconfig, functools
 
+from .status import KILL_CODES, Status, execution_status
+
 def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_CPU,(cpu_seconds,cpu_seconds))
     resource.setrlimit(resource.RLIMIT_AS,(memory_mib*1024**2,memory_mib*1024**2))
@@ -12,7 +14,8 @@ def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
-def execute(source, timeout=8, cpu_seconds=5, memory_mib=512):
+def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready=None):
+    """Execute code and report the outcome, including any reference setup failure."""
     if type(memory_mib) is not int or not 128 <= memory_mib <= 1024:
         raise ValueError("Memory limit must be an integer from 128 to 1024 MiB")
     if type(cpu_seconds) is not int or not 1 <= cpu_seconds <= 60:
@@ -44,8 +47,25 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512):
                 os.killpg(proc.pid,signal.SIGKILL); proc.wait()
         stderr=(p/'stderr').read_bytes()[-16000:].decode(errors='replace')
         stdout=(p/'stdout').read_text(errors='replace')
+        result = {'returncode': proc.returncode, 'timeout': timed_out,
+                  'wall_s': round(time.monotonic()-start, 4),
+                  'cpu_limit_s': cpu_seconds,
+                  'stdout': stdout[:16000], 'stderr': stderr}
+        if reference_ready is not None:
+            result['reference_ready'] = reference_ready in stdout.splitlines()
         if started not in stdout:
-            raise RuntimeError('Sandbox initialization failed: '+stderr)
-        return {'passed':proc.returncode==0 and not timed_out and marker in stdout,'returncode':proc.returncode,
-                'timeout':timed_out,'wall_s':round(time.monotonic()-start,4),
-                'stdout':stdout[:16000],'stderr':stderr}
+            result.update(status=Status.INFRA_ERROR, status_reason='sandbox_not_started')
+        elif result.get('reference_ready') is False:
+            result.update(status=Status.INFRA_ERROR, status_reason='reference_not_ready')
+        else:
+            result['status'] = execution_status(
+                passed=proc.returncode == 0 and marker in stdout,
+                returncode=proc.returncode, timeout=timed_out, stderr=stderr,
+                wall_s=result['wall_s'], cpu_limit_s=cpu_seconds,
+            )
+            if result['status'] == Status.TIMEOUT_CPU and proc.returncode in KILL_CODES:
+                result['status_reason'] = 'cpu_limit_reached'
+            if proc.returncode in KILL_CODES and result['status'] == Status.UNKNOWN:
+                result['status_reason'] = 'ambiguous_sigkill'
+        result['passed'] = result['status'] == Status.PASS
+        return result
