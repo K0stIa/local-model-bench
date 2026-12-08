@@ -1,7 +1,5 @@
 # Fixed BFCL sample
 
-Publication note: these protocols describe the tested local expanded benchmark snapshot. This report-only publication does not include its executable harness or fixture files; reproduction commands require the local snapshot identified in the comparison report.
-
 This suite is an **adapted BFCL-derived comparison**, not an official BFCL
 leaderboard score. It uses 100 single-turn Python cases from BFCL v4 at
 [Gorilla commit 6ea57973c7a6097fd7c5915698c54c17c5b1b6c8](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard).

@@ -1,7 +1,5 @@
 # Synthetic Home Assistant assist-mini
 
-Publication note: these protocols describe the tested local expanded benchmark snapshot. This report-only publication does not include its executable harness or fixture files; reproduction commands require the local snapshot identified in the comparison report.
-
 `assist-mini-v2` is a local synthetic protocol evaluation, not an official Home
 Assistant evaluation, public leaderboard, comprehensive agent benchmark, or
 proof of safe real-world operation. It uses no real home, network service,

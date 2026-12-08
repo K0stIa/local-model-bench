@@ -81,9 +81,7 @@ Qwen27 stopped when production became resident, after 155 HumanEval+ results. A 
 
 The production residency/process guard ran every two seconds and an exclusive lock prevented a second benchmark controller. Only owned benchmark processes were stopped. The queue ended at 2026-11-08T11:57:12Z; no benchmark server remained and production was idle. No model downloads or production configuration changes were made.
 
-Publication scope: this revision adds the report, aggregate summary, protocol documentation and dataset provenance only. The expanded harness, auditor script and benchmark fixture files remain in the tested local snapshot `a16e24e39aac5aae6222cd34ade162fd01e66a07`; that local commit is not published by this report-only update. Commands below require that local snapshot and retained traces, and are not runnable from this public revision alone. Raw model outputs are deliberately excluded.
-
-Rebuild the aggregate from the tested local snapshot:
+Rebuild the aggregate from retained local traces (the repository deliberately excludes raw traces):
 
 ```sh
 python3 -B scripts/summarize_expanded.py --input-root LOCAL_TRACE_ROOT --output results/public-20261107/SUMMARY.json

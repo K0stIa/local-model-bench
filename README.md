@@ -11,7 +11,7 @@ Reproducible local benchmarks for coding, tool calling and interpretation of syn
 
 ## Quick start
 
-Requires Linux, Python 3.12+, git and bubblewrap with user namespaces enabled. No Python dependencies. Model-free validation:
+Requires Linux, Python 3.12+, git and bubblewrap with user namespaces enabled. The original suites use Python's standard library. HumanEval+ additionally requires NumPy in the sandbox's system Python (validated here with NumPy 1.26.4). Model-free validation:
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -60,7 +60,7 @@ Model-free checks cover unit tests, sandbox home/network/timeout probes, all 164
 
 ## Licenses
 
-HumanEval uses MIT; its full unmodified upstream license accompanies the dataset. No reuse license has yet been selected for the original harness or synthetic fixtures. Public visibility does not grant a separate open-source license. Models have their own licenses and are not included in Git.
+The original harness, documentation and synthetic fixtures in this repository are licensed under the Apache License 2.0; see [LICENSE](LICENSE). HumanEval uses MIT; its full unmodified upstream license accompanies the dataset. Third-party data in `data/bfcl` and `data/humanevalplus` keep their own upstream licenses; see the LICENSE and PROVENANCE files in those directories. Models have their own licenses and are not included in Git.
 
 ## Grading limitations
 
@@ -82,9 +82,11 @@ Only aggregate metrics are included; raw responses and logs remain local.
 
 [Complete seven-model comparison](results/seven-models-20261107/REPORT.md) adds Qwen27, both Gemma sizes, MiMo9 and a separately labeled GPT-OSS native reasoning track.
 
-## Expanded six-model results
+## Full public and synthetic comparison
 
-[Audited six-model report](results/public-20261107/REPORT.md) covers HumanEval+164, BFCL100 and assist-mini32, including resumed Qwen27 and completed Gemma12 results. This report-only update includes aggregates and protocol/provenance documentation; the expanded executable harness and fixture files remain local.
+HumanEval+ (164 tasks, 124,253 cases), a frozen 100-case BFCL subset and 32-case assist-mini are available. See [protocols, validation caveats and run procedure](docs/PUBLIC_BENCHMARKS.md). These adapted protocols are reported separately from historical smoke results.
+
+[Audited six-model public benchmark results](results/public-20261107/REPORT.md) include all 164 HumanEval+ tasks, the fixed BFCL sample and assist-mini v2. Qwen27 and Gemma12 are complete; the report records checkpoint recovery and comparisons with earlier smoke tests.
 
 ## Inkling 2 Mini on UM790 Pro
 

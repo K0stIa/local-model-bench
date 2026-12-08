@@ -5,6 +5,15 @@ from .agent_grading import agent_score
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 
 def load_suite(name):
+    if name=='humanevalplus':
+        from .humanevalplus import load
+        return load()
+    if name=='bfcl':
+        from .bfcl import load
+        return load()
+    if name=='assist-mini':
+        from .assist_mini import load
+        return load()
     if name=='humaneval':
         path=ROOT/'data/humaneval/HumanEval.jsonl.gz'
         if hashlib.sha256(path.read_bytes()).hexdigest()!='b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef':
@@ -22,6 +31,15 @@ def load_suite(name):
     return out
 
 def grade(task,msg):
+    if task['kind']=='humanevalplus':
+        from .humanevalplus import grade as plus_grade
+        return plus_grade(task,msg)
+    if task['kind']=='bfcl':
+        from .bfcl import grade as bfcl_grade
+        return bfcl_grade(task,msg)
+    if task['kind']=='assist-mini':
+        from .assist_mini import grade as assist_grade
+        return assist_grade(task,msg)
     if task['kind']=='agent': return agent_score(task['id'][6:],msg)
     code,strict=extract_code(msg.get('content') or '')
     source='candidate_ns={}\nexec(compile('+repr(code)+', "candidate", "exec"),candidate_ns)\n'

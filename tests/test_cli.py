@@ -29,3 +29,18 @@ class CLITests(unittest.TestCase):
     self.assertNotEqual(again.returncode,0)
   finally:server.shutdown();server.server_close();thread.join()
 if __name__=='__main__':unittest.main()
+
+class DependencyPreflightTests(unittest.TestCase):
+ def test_missing_sandbox_numpy_blocks_before_endpoint(self):
+  from unittest.mock import patch
+  import sys
+  from bench.__main__ import main
+  # Initialize the lazy grader before mocking the CLI dependency probe.
+  from bench.humanevalplus import load
+  from pathlib import Path
+  profile=Path(__file__).resolve().parents[1]/'profiles/native-default.json'
+  argv=['bench','run','--endpoint','http://127.0.0.1:18081/v1','--model','unused','--suite','humanevalplus','--limit','1','--profile',str(profile),'--output','/tmp/unused-benchmark-preflight.jsonl']
+  def probe(source): return {'passed':'numpy' not in source}
+  with patch.object(sys,'argv',argv),patch('bench.sandbox.execute',side_effect=probe),patch('bench.__main__.ensure_idle',side_effect=AssertionError('Endpoint reached')) as endpoint:
+   with self.assertRaisesRegex(RuntimeError,'Sandbox preflight failed'): main()
+   endpoint.assert_not_called()

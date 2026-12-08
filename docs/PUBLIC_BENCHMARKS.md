@@ -1,7 +1,5 @@
 # Public and synthetic benchmark protocols
 
-Publication note: these protocols describe the tested local expanded benchmark snapshot. This report-only publication does not include its executable harness or fixture files; reproduction commands require the local snapshot identified in the comparison report.
-
 ## Scope
 
 - `humanevalplus`: all 164 HumanEval+ v0.1.10 tasks and all 124,253 base/plus input cases, pinned by SHA256. Full functions are requested through chat. Differential expected outputs and generated code execute only in bubblewrap. Comparison rules follow EvalPlus v0.3.1, including the polynomial residual oracle. This is an adapted protocol, not an official leaderboard submission: base/plus are combined, fixed per-task resources replace reference-relative per-input timing, and reference generation shares the sandbox budget.
