@@ -108,13 +108,14 @@
         "mesa_radv_version": {"$ref": "#/$defs/text"},
         "flags": {
           "type": "object",
-          "required": ["ctx_size", "slots", "flash_attention", "batch_size", "ubatch_size"],
+          "required": ["ctx_size", "slots", "flash_attention", "batch_size", "ubatch_size", "n_gpu_layers"],
           "properties": {
             "ctx_size": {"$ref": "#/$defs/positive_integer"},
             "slots": {"$ref": "#/$defs/positive_integer"},
             "flash_attention": {"type": "boolean"},
             "batch_size": {"$ref": "#/$defs/positive_integer"},
-            "ubatch_size": {"$ref": "#/$defs/positive_integer"}
+            "ubatch_size": {"$ref": "#/$defs/positive_integer"},
+            "n_gpu_layers": {"type": "integer", "minimum": -1}
           }
         },
         "kv": {

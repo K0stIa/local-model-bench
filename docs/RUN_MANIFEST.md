@@ -24,7 +24,8 @@ will use. The following values illustrate the format.
     "slots": 1,
     "flash_attention": true,
     "batch_size": 512,
-    "ubatch_size": 128
+    "ubatch_size": 128,
+    "n_gpu_layers": 999
   },
   "kv": {"k": "q8_0", "v": "q8_0"},
   "mtp": {"mode": "none", "draft_min": 0, "draft_max": 0},

@@ -37,7 +37,7 @@ def runtime_config():
         'mesa_radv_version': 'fixture-driver',
         'flags': {
             'ctx_size': 4096, 'slots': 1, 'flash_attention': True,
-            'batch_size': 256, 'ubatch_size': 128,
+            'batch_size': 256, 'ubatch_size': 128, 'n_gpu_layers': 999,
         },
         'kv': {'k': 'q8_0', 'v': 'q8_0'},
         'mtp': {'mode': 'none', 'draft_min': 0, 'draft_max': 0},
@@ -443,3 +443,39 @@ class ManifestTests(unittest.TestCase):
             after = dataset_digests(self.directory)
         self.assertNotEqual(before.pop('assist-mini'), after.pop('assist-mini'))
         self.assertEqual(before, after)
+
+
+class SchemaKeywordCoverageTests(unittest.TestCase):
+    SUPPORTED = {'$schema', '$id', 'title', 'description', '$defs', '$ref', 'type', 'const',
+                 'required', 'properties', 'items', 'minLength', 'pattern', 'minimum',
+                 'exclusiveMinimum'}
+
+    def test_schema_uses_only_keywords_the_validator_implements(self):
+        from bench.manifest import SCHEMA
+        used = set()
+
+        def walk(rule, in_properties=False):
+            if not isinstance(rule, dict):
+                return
+            for key, value in rule.items():
+                if in_properties:
+                    walk(value)
+                    continue
+                used.add(key)
+                if key in ('properties', '$defs'):
+                    walk(value, in_properties=True)
+                elif key == 'items':
+                    walk(value)
+            if not in_properties and '$ref' not in rule and rule is not SCHEMA:
+                self.assertIn('type', rule, rule)
+
+        walk(SCHEMA)
+        self.assertLessEqual(used, self.SUPPORTED, used - self.SUPPORTED)
+
+    def test_runtime_flags_require_gpu_offload(self):
+        from bench.manifest import runtime_errors
+        runtime = runtime_config()
+        runtime.update(model_file='m.gguf', sha256='0' * 64, size_bytes=1,
+                       runtime_binary_sha256='1' * 64)
+        del runtime['flags']['n_gpu_layers']
+        self.assertIn('runtime_manifest.flags.n_gpu_layers is missing', runtime_errors(runtime))
