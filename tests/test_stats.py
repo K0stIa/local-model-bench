@@ -385,6 +385,22 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(roles['seed', 2], 'sensitivity')
             self.assertIn('different first sampling seeds', proc.stderr)
 
+    def test_budget_stop_on_a_later_seed_shrinks_the_claim_seed_and_says_so(self):
+        tasks = [str(i) for i in range(20)]
+        manifest = {'type': 'manifest', 'task_ids': tasks, 'suite': 's', 'repeat': 1,
+                    'sampling_seeds': [42, 43]}
+        full = [result(t, 'pass', seed) for seed in (42, 43) for t in tasks]
+        stopped = [result(t, 'pass', 42) for t in tasks] + [result(t, 'pass', 43) for t in tasks[:10]]
+        stopped.append({'type': 'stop', 'reason': 'time_budget'})
+        a = self.write_run('A', [manifest, *stopped])
+        b = self.write_run('B', [manifest, *full])
+        rows = {(r['analysis'], r['sampling_seed']): r for r in self.load_comparison(a, b)}
+        claim = rows['seed', 42]
+        self.assertEqual(claim['role'], 'claim')
+        # Seed 42 finished for both models, yet half its tasks are dropped by the seed-43 stop.
+        self.assertEqual((claim['retained'], claim['dropped']), (10, 10))
+        self.assertTrue(claim['incomplete'])
+
     def test_unevaluable_pairs_are_flagged_in_json_and_crashed_runs_warn(self):
         manifest = {'type': 'manifest', 'task_ids': ['x', 'y', 'z'], 'suite': 's', 'repeat': 1,
                     'sampling_seeds': [42]}

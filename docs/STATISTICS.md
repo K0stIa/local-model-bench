@@ -154,7 +154,7 @@ or run-budget stop: the model did not fail those tasks, the harness stopped
 before it could try them. This is a rule of `compare`, added in WOR-297, and
 not part of the WOR-289 scoring list above: a model that exhausts a shared,
 order-dependent time budget is not scored as failing the tasks it never saw.
-Confirm it before relying on a budget-stopped run. A run that spends the whole `--budget` therefore
+Confirm it before relying on a budget-stopped run. Because a task must be retained on every seed, a budget stop during a later seed also removes those tasks from the claim seed's row; `dropped` on that row shows it and rows with more than 5% dropped are marked `underpowered / incomplete`. A run that spends the whole `--budget` therefore
 shows a large `dropped` count and the `underpowered / incomplete` flag instead
 of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
