@@ -26,7 +26,7 @@ Each cell is functional / strict-format passes. Functional coding scores require
 
 ## Response latency and decode throughput
 
-Medians across different tasks, not repeated fixed-workload hardware trials. Output length, tokenizer, prompt cache and reasoning affect these figures. These are wall times, not time to first token.
+Medians across different tasks, not repeated fixed-workload hardware trials. Output length, tokenizer, prompt cache and reasoning affect these figures. These are wall times, not time to first token. Task-level token totals and prefill/decode seconds are n/a in this published aggregate. Regenerating `bench/aggregate_comparison.py` fills them from stored `usage` and `timings`; missing measurements stay null.
 
 | Model | Wall seconds: coding / agents / HumanEval | Decode tokens/s: coding / agents / HumanEval |
 |---|---:|---:|

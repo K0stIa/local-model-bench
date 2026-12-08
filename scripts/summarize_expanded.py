@@ -11,6 +11,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from bench.client import build_body
 from bench.core import select_tasks
+from bench.metrics import suite_efficiency
 from bench.status import Status, result_status, status_metrics
 from bench.suites import load_suite
 
@@ -20,6 +21,13 @@ RUNTIME_KEYS = ('model_file', 'sha256', 'size_bytes', 'runtime_version',
                 'runtime_binary_sha256', 'backend', 'flags', 'kv', 'mtp',
                 'reasoning_track', 'chat_template_caps', 'observed_context',
                 'observed_slots', 'numpy', 'python', 'sandbox')
+
+def apply_efficiency(summary, rows):
+    """Attach token and time aggregates. Missing measurements stay null."""
+    annotated = dict(summary)
+    annotated.update(suite_efficiency(rows))
+    return annotated
+
 
 def validate_coverage(rows, expected):
     ids = [r['task'] for r in rows]
@@ -42,6 +50,7 @@ def audit(root):
     models = {}
     for name in MODELS:
         suites = {}
+        all_rows = []
         for suite, count in SUITES.items():
             tasks = {t['id']: t for t in select_tasks(load_suite(suite), count, 42)}
             results, sources = [], []
@@ -95,7 +104,8 @@ def audit(root):
                         'returncode': execution['returncode'], 'wall_s': execution['wall_s'],
                         'wall_timeout': execution['timeout'],
                     })
-            suites[suite] = {
+            all_rows.extend(results)
+            suites[suite] = apply_efficiency({
                 **score_metrics(results),
                 'length_finishes': sum(r.get('finish_reason') == 'length' for r in results),
                 'transport_or_runner_errors': sum('error' in r for r in results),
@@ -108,8 +118,12 @@ def audit(root):
                 'provenance': sources,
                 'failed_task_ids': list(failed),
                 'failed_task_statuses': failed,
-            }
-        models[name] = {'suites': suites, 'bfcl_common_60': sum(suites['bfcl']['categories'][c]['functional'] for c in ('simple_python', 'multiple', 'irrelevance'))}
+            }, results)
+        models[name] = {
+            'suites': suites,
+            'bfcl_common_60': sum(suites['bfcl']['categories'][c]['functional'] for c in ('simple_python', 'multiple', 'irrelevance')),
+            **suite_efficiency(all_rows),
+        }
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
             'protocol': 'adapted public/synthetic; not official leaderboard scores',
             'raw_traces_published': False, 'models': models}
