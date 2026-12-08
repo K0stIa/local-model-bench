@@ -6,8 +6,7 @@ scoring rule, matched seeds, primary seed, and any retry policy before the run.
 
 ## When to claim a difference
 
-Claim a difference only when both conditions hold for the same model pair and
-suite.
+Apply the following claim conditions to each model pair and suite.
 
 1. The exact two-sided McNemar test has Holm-adjusted p < 0.05. On the
    designated primary seed, pair one functional pass/fail outcome per model
@@ -26,26 +25,53 @@ suite.
    seed and both models in the pair. Form a two-sided 95% Student t interval
    as `mean ± t_(0.975, k−1) × s / sqrt(k)`, where `k` is the seed count and
    `s` is the sample standard deviation of the `k` fractions. Endpoints
-   that touch count as overlap.
+   that touch count as overlap. If either model has `s = 0`, the interval
+   condition is uninformative. Report **seed variance not observed** and base
+   the verdict on the Holm-adjusted McNemar test alone.
 
-Otherwise report **difference not established**. The primary seed gives one
-paired observation per task for McNemar. The t interval uses variability
-between seed means on the fixed task set. Its critical value accounts for
-estimating the variance from few independent seeds, assuming the seed means
-are approximately normal. Three seeds give a limited estimate of that variance.
+If any applicable condition fails, report **difference not established**.
+The primary seed gives one paired observation per task for McNemar. The t
+interval uses variability between seed means on the fixed task set. Its
+critical value accounts for estimating the variance from few independent
+seeds, assuming the seed means are approximately normal. Three seeds give a
+limited estimate of that variance.
 
-## Timeouts and infrastructure errors
+## Scoring timeouts and infrastructure failures
 
-Keep `timeout` and `infra_error` as explicit statuses. A completed, valid grade
-supplies a pass or fail. A timeout or infrastructure error supplies neither.
-Apply the recorded retry policy with the same task, seed, and configuration,
-and keep the original statuses in the audit record. Exclude unresolved outcomes
-from scoring. If either model lacks a valid grade for a task on any of the
-planned seeds, drop that task from the paired test and both models' seed
-intervals. Report the counts of timeouts, infrastructure errors, and missing
-outcomes by model and seed, plus the retained task count for each pair. The
-comparison describes the retained tasks. If none remain, report the pair as
-unevaluable.
+WOR-292 introduces the outcome statuses used for scoring.
+
+- Score `pass` as PASS. Score `wrong_answer`, `runtime_error`, and
+  `format_error` as FAIL.
+- Score model-caused limits as FAIL. Use `timeout_cpu`, `timeout_wall`, or
+  `oom` when the candidate exceeds its CPU, wall-time, or memory limit during
+  execution. Use `truncated` when generation hits `max_tokens`.
+- Use `infra_error` for harness or infrastructure failures such as transport
+  errors, a server crash, or sandbox setup failure. Apply the recorded retry
+  policy with the same task, seed, and configuration. Keep the original
+  outcomes in the audit record. In the primary analysis, exclude only
+  infrastructure failures that remain after retries.
+
+The harness's `pass_at_1_with_exclusions` aggregate also drops timeouts. It is
+a descriptive rate, not the primary claim analysis. The claim analysis uses
+the per-task statuses as scored in this section.
+
+For legacy JSONL records without a status, map a record with `error` to
+`infra_error`. Otherwise, `score.functional_pass` of `true` maps to PASS and
+`false` maps to FAIL.
+
+If the cause remains ambiguous after the recorded retry policy, count the
+outcome as FAIL in the primary analysis. Examples include the `unknown` status
+(such as a `SIGKILL` recorded as `ambiguous_sigkill`), a timeout of unknown
+origin, and a missing result with no recorded cause. As a sensitivity analysis,
+recompute and report the claim with ambiguous outcomes excluded as well.
+
+In each analysis, if an outcome is excluded for either model on any planned
+seed, drop that task from the paired test and both models' seed intervals.
+Report the counts by status, including ambiguous and missing outcomes, by
+model and seed. Report the retained task count for each pair. If more than 5%
+of the suite's planned tasks are dropped for a pair, flag it as
+**underpowered / incomplete** alongside the verdict. If no tasks remain,
+report the pair as unevaluable.
 
 ## Minimum detectable effect and sample size
 
@@ -58,9 +84,9 @@ Holm correction and seed-interval separation can reduce the probability of a
 claim below the power in the table.
 
 MDE in percentage points (pp) by assumed discordant-pair fraction. The table
-rounds up to 0.01 pp. `unreachable` means that even a gap equal to the
-discordance fraction falls short of 80% power. The expansion targets are at
-least 500 BFCL cases and 150 to 200 assist-mini cases.
+assumes no dropped tasks and rounds up to 0.01 pp. `unreachable` means that
+even a gap equal to the discordance fraction falls short of 80% power. The
+expansion targets are at least 500 BFCL cases and 150 to 200 assist-mini cases.
 
 | Suite | n | 10% | 20% | 30% |
 | --- | ---: | ---: | ---: | ---: |
@@ -72,6 +98,8 @@ least 500 BFCL cases and 150 to 200 assist-mini cases.
 | assist-mini | 200 | 6.41 | 9.12 | 11.13 |
 
 The minimum sample sizes are the first `n` to reach 80% power for the given gap.
+Power is not monotone in `n` because the exact rejection cutoffs are discrete.
+Power can dip below 80% at `n+1`.
 
 | Discordance | n for 5 pp | n for 10 pp |
 | --- | ---: | ---: |
@@ -89,16 +117,49 @@ Weight that conditional power by `P(D=d)` and sum over `d`. When `q=0`, power
 is zero. See R. J. Connor (1987), “Sample Size for Testing Differences in
 Proportions for the Paired-Sample Design,” *Biometrics* 43(1), 207–211.
 
-Regenerate the tables and run the synthetic Monte Carlo check from the repo root.
+Published aggregate results alone lack the paired observations and repeated
+seeds needed to apply the claim rule.
+
+## Monte-Carlo verification (seed 289, 10,000 repeats)
+
+Regenerate the planning tables and run the Monte Carlo check from the repo root.
 
 ```sh
 python3 scripts/mde.py
 python3 scripts/mde.py --simulate 10000
 ```
 
-For each numeric MDE and each sample-size target, the simulation draws `D`
-and `B` using the fixed seed 289. It reports the fraction of exact tests
-that reject at the planned gap and at a zero gap. The validation targets are
-at least 75% empirical power and approximately 5% or fewer false positives
-in 10,000 repeats per hypothesis. Published aggregate results alone lack
-the paired observations and repeated seeds needed to apply the claim rule.
+For each numeric MDE and sample-size target, the simulation draws `D` and `B`.
+It reports the fraction of exact tests that reject at the planned gap and at
+a zero gap. For `N` repeats per hypothesis, the command exits nonzero if any
+scenario has empirical power below 75% or a false-positive rate above
+`0.05 + 3 × sqrt(0.05 × 0.95 / N)`. The square-root term is the standard
+error at a 5% false-positive rate.
+
+The following table is the output from `python3 scripts/mde.py --simulate 10000`
+under Python 3.12.3.
+
+| Scenario | n | Discordance | Gap (pp) | Power | False positive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HumanEval+ | 164 | 10% | 7.04 | 79.97% | 2.76% |
+| HumanEval+ | 164 | 20% | 10.12 | 80.33% | 2.69% |
+| HumanEval+ | 164 | 30% | 12.28 | 79.69% | 3.35% |
+| BFCL | 100 | 10% | 8.85 | 79.87% | 2.02% |
+| BFCL | 100 | 20% | 12.78 | 79.85% | 3.18% |
+| BFCL | 100 | 30% | 15.86 | 80.03% | 3.09% |
+| BFCL | 500 | 10% | 4.07 | 79.72% | 3.93% |
+| BFCL | 500 | 20% | 5.75 | 79.53% | 3.99% |
+| BFCL | 500 | 30% | 7.02 | 79.84% | 3.99% |
+| assist-mini | 32 | 30% | 26.67 | 79.65% | 2.04% |
+| assist-mini | 150 | 10% | 7.35 | 80.05% | 2.81% |
+| assist-mini | 150 | 20% | 10.59 | 80.61% | 2.95% |
+| assist-mini | 150 | 30% | 12.85 | 79.24% | 3.44% |
+| assist-mini | 200 | 10% | 6.41 | 80.08% | 3.23% |
+| assist-mini | 200 | 20% | 9.12 | 79.26% | 3.34% |
+| assist-mini | 200 | 30% | 11.13 | 80.74% | 3.80% |
+| 5 pp target | 337 | 10% | 5.00 | 80.48% | 3.30% |
+| 10 pp target | 78 | 10% | 10.00 | 80.46% | 1.72% |
+| 5 pp target | 658 | 20% | 5.00 | 80.18% | 4.06% |
+| 10 pp target | 168 | 20% | 10.00 | 80.56% | 3.44% |
+| 5 pp target | 975 | 30% | 5.00 | 79.65% | 4.40% |
+| 10 pp target | 249 | 30% | 10.00 | 81.01% | 3.94% |

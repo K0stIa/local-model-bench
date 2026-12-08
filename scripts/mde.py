@@ -3,13 +3,13 @@
 import argparse
 from fractions import Fraction
 from functools import cache
-from itertools import count
-from math import ceil, sumprod
+from math import ceil, sqrt, sumprod
 from random import Random
 
 
 ALPHA = Fraction(1, 20)
 TARGET_POWER = 0.80
+MIN_SIMULATED_POWER = 0.75
 SIMULATION_SEED = 289
 DISCORDANCE_FRACTIONS = (0.10, 0.20, 0.30)
 TARGET_GAPS = (0.05, 0.10)
@@ -98,8 +98,8 @@ def minimum_detectable_effect(n: int, discordance: float) -> float | None:
     return min(discordance, high / 10_000)
 
 
-def minimum_sample_size(discordance: float, gap: float) -> int:
-    """Return the first sample size at which the exact test reaches 80% power."""
+def minimum_sample_size(discordance: float, gap: float, max_n: int = 100_000) -> int:
+    """Return the first n reaching 80% power, or raise ValueError at the limit."""
     win_probability = _win_probability(discordance, gap)
     if gap == 0:
         raise ValueError('the target gap must be positive')
@@ -107,10 +107,11 @@ def minimum_sample_size(discordance: float, gap: float) -> int:
     # Reuse the conditional power for D=d as n grows. Scan n because the
     # rejection cutoffs are discrete and power need not increase at each n.
     conditional = [0.0]
-    for n in count(1):
+    for n in range(1, max_n + 1):
         conditional.append(_conditional_power(n, win_probability))
         if sumprod(_binomial_pmf(n, discordance), conditional) >= TARGET_POWER:
             return n
+    raise ValueError(f'{TARGET_POWER:.0%} power was not reached by max_n={max_n}')
 
 
 def simulate(n: int, discordance: float, gap: float, repeats: int, rng: Random) -> float:
@@ -166,10 +167,21 @@ def main() -> None:
         print('| Scenario | n | Discordance | Gap (pp) | Power | False positive |')
         print('| --- | ---: | ---: | ---: | ---: | ---: |')
         rng = Random(SIMULATION_SEED)
+        alpha = float(ALPHA)
+        false_positive_limit = alpha + 3 * sqrt(alpha * (1 - alpha) / args.simulate)
+        failures = []
         for scenario, n, discordance, gap in scenarios:
             power = simulate(n, discordance, gap, args.simulate, rng)
             false_positive = simulate(n, discordance, 0, args.simulate, rng)
             print(f'| {scenario} | {n} | {discordance:.0%} | {100 * gap:.2f} | {power:.2%} | {false_positive:.2%} |')
+            label = f'{scenario} (n={n}, discordance={discordance:.0%}, gap={100 * gap:.2f} pp)'
+            if power < MIN_SIMULATED_POWER:
+                failures.append(f'{label}: power {power:.2%} is below {MIN_SIMULATED_POWER:.0%}.')
+            if false_positive > false_positive_limit:
+                failures.append(f'{label}: false-positive rate {false_positive:.2%} exceeds '
+                                f'{false_positive_limit:.2%}.')
+        if failures:
+            parser.exit(1, 'Monte Carlo verification failed.\n' + '\n'.join(failures) + '\n')
 
 
 if __name__ == '__main__':

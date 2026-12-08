@@ -1,17 +1,44 @@
+from contextlib import redirect_stderr, redirect_stdout
+from fractions import Fraction
+from io import StringIO
+from itertools import cycle
+from math import comb, fsum
 from pathlib import Path
 import random
 import re
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from scripts import mde
 
 
-ROOT = Path(__file__).resolve().parents[1]
+SIMULATION_HEADING = '## Monte-Carlo verification (seed 289, 10,000 repeats)'
 
 
 class McNemarPlanningTests(unittest.TestCase):
+    def test_rejection_cutoff_matches_brute_force_binomial_tail(self):
+        for d in range(201):
+            with self.subTest(discordant=d):
+                tail = Fraction(0)
+                cutoff = -1
+                for k in range(d + 1):
+                    tail += Fraction(comb(d, k), 2 ** d)
+                    p_value = min(1, 2 * tail)
+                    if p_value < Fraction(1, 20):
+                        cutoff = k
+                self.assertEqual(mde._rejection_cutoff(d), cutoff)
+
+    def test_binomial_pmf_normalizes_at_extreme_probabilities(self):
+        for p in (1e-6, 1 - 1e-6):
+            with self.subTest(p=p):
+                self.assertAlmostEqual(fsum(mde._binomial_pmf(2000, p)), 1.0, places=14)
+
     def test_exact_two_sided_power_matches_binomial_reference(self):
         # The two-sided exact binomial test with five discordances cannot
         # reject at 5%. With six it rejects only for an all-one-side result.
@@ -36,6 +63,11 @@ class McNemarPlanningTests(unittest.TestCase):
         self.assertGreaterEqual(mde.exact_power(164, 0.2, gap), 0.8)
         self.assertLess(mde.exact_power(164, 0.2, gap - 0.0001), 0.8)
 
+    def test_mde_can_equal_the_discordance_cap_between_grid_points(self):
+        # With n=6, the cap gives power q**6. The grid point below q falls short.
+        q = 0.963494
+        self.assertEqual(mde.minimum_detectable_effect(6, q), q)
+
     def test_sample_size_is_first_to_reach_80_percent_for_five_and_ten_points(self):
         # Reference sizes from scanning n with direct binomial sums over D
         # and B given D, using the paired design from Connor (1987).
@@ -51,6 +83,11 @@ class McNemarPlanningTests(unittest.TestCase):
                 self.assertLess(mde.exact_power(n - 1, discordance, gap), 0.8)
         with self.assertRaises(ValueError):
             mde.minimum_sample_size(0.1, 0)
+
+    def test_sample_size_respects_inclusive_max_n(self):
+        with self.assertRaisesRegex(ValueError, 'max_n=5'):
+            mde.minimum_sample_size(1, 1, max_n=5)
+        self.assertEqual(mde.minimum_sample_size(1, 1, max_n=6), 6)
 
     def test_seeded_simulation_confirms_power_and_null_false_positives(self):
         repeats = 2_000
@@ -90,18 +127,40 @@ class MdeCliTests(unittest.TestCase):
             self.assertRegex(output, rf'\| {discordance} \| \d+ \| \d+ \|')
 
         doc = (ROOT / 'docs/STATISTICS.md').read_text(encoding='utf-8')
+        planning_section = doc.split(SIMULATION_HEADING, 1)[0]
         self.assertEqual(re.findall(r'^\| .+ \|$', output, re.MULTILINE),
-                         re.findall(r'^\| .+ \|$', doc, re.MULTILINE))
+                         re.findall(r'^\| .+ \|$', planning_section, re.MULTILINE))
 
     def test_simulate_flag_prints_seeded_power_and_false_positive_rates(self):
-        result = self.run_script('--simulate', '50')
+        result = self.run_script('--simulate', '10000')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('50 repeats per hypothesis', result.stdout)
-        self.assertIn('| Scenario | n | Discordance | Gap (pp) | Power | False positive |', result.stdout)
+        marker = 'Monte Carlo with 10000 repeats per hypothesis (seed 289).'
+        self.assertIn(marker, result.stdout)
+        simulation_output = result.stdout.split(marker, 1)[1]
+        self.assertIn('| Scenario | n | Discordance | Gap (pp) | Power | False positive |', simulation_output)
         rows = re.findall(r'^\| (?:HumanEval\+|BFCL|assist-mini|5 pp target|10 pp target) \|.*?'
-                          r'\| \d+\.\d+% \| \d+\.\d+% \|$', result.stdout, re.MULTILINE)
+                          r'\| \d+\.\d+% \| \d+\.\d+% \|$', simulation_output, re.MULTILINE)
         # At n=32, the 10% and 20% scenarios cannot reach 80% power.
         self.assertEqual(len(rows), 22)
+
+    def test_simulate_flag_exits_nonzero_on_threshold_violation(self):
+        for power, false_positive, message in (
+            (0.74, 0.05, 'power 74.00% is below 75%'),
+            (0.75, 0.06, 'false-positive rate 6.00% exceeds 5.65%'),
+        ):
+            with self.subTest(power=power, false_positive=false_positive):
+                stderr = StringIO()
+                with (
+                    patch.object(sys, 'argv', ['mde.py', '--simulate', '10000']),
+                    patch.object(mde, 'simulate', side_effect=cycle((power, false_positive))),
+                    redirect_stdout(StringIO()),
+                    redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as exit_context,
+                ):
+                    mde.main()
+                self.assertNotEqual(exit_context.exception.code, 0)
+                self.assertIn(message, stderr.getvalue())
+                self.assertIn('HumanEval+', stderr.getvalue())
 
     def test_simulate_flag_rejects_nonpositive_counts(self):
         for count in ('0', '-1'):
@@ -118,14 +177,16 @@ class StatisticsProtocolTests(unittest.TestCase):
         self.assertIn('](docs/STATISTICS.md)', fair_comparisons)
         self.assertTrue((ROOT / 'docs/STATISTICS.md').is_file())
 
-    def test_adopted_protocol_documents_claim_gate_and_unscored_statuses(self):
+    def test_adopted_protocol_documents_claim_gate_and_outcome_statuses(self):
         doc = (ROOT / 'docs/STATISTICS.md').read_text(encoding='utf-8')
         prose = ' '.join(doc.lower().split())
         for requirement in (
             'kostia can change', 'exact two-sided mcnemar', 'holm', '15 pairs',
             'adjusted p < 0.05', 'at least three seeds', 'non-overlapping',
-            '95% student t interval', 'difference not established', '`timeout`',
-            '`infra_error`', 'exclude unresolved outcomes', 'report the counts',
+            '95% student t interval', 'seed variance not observed',
+            'difference not established', 'wor-292', '`timeout_cpu`',
+            '`timeout_wall`', '`oom`', '`truncated`', '`infra_error`',
+            'sensitivity analysis', 'underpowered / incomplete', 'report the counts',
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, prose)
