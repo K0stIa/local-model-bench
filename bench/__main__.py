@@ -39,6 +39,39 @@ def _report(path):
     print(json.dumps(payload, indent=2))
 
 
+def _compare(args):
+    from dataclasses import asdict
+    from .stats import compare_runs, read_run
+
+    if len(args.paths) < 2:
+        args.error('compare requires at least two JSONL files')
+    try:
+        comparisons = compare_runs([read_run(path) for path in args.paths])
+    except (OSError, ValueError) as exc:
+        args.error(str(exc))
+
+    if args.json:
+        print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
+                               test_basis='task_majority')
+                          for row in comparisons], indent=2))
+        return
+
+    for row in comparisons:
+        label = f'seed {row.sampling_seed}' if row.sampling_seed is not None else row.analysis
+        if row.analysis == 'mean':
+            label = 'mean Δ, majority test'
+        delta = f'{row.delta_pp:+.2f} pp' if row.delta_pp is not None else 'n/a'
+        notes = []
+        if not row.retained:
+            notes.append('unevaluable')
+        if row.incomplete:
+            notes.append('underpowered / incomplete')
+        note = f' ({", ".join(notes)})' if notes else ''
+        print(f'{row.file_a} vs {row.file_b} [{label}] b={row.b} c={row.c} '
+              f'p={row.p:.6g} p_holm={row.p_holm:.6g} Δ={delta} '
+              f'retained={row.retained} dropped={row.dropped} {row.verdict}{note}')
+
+
 def _parse_sampling_seeds(value):
     try:
         seeds = [int(part) for part in value.split(',')]
@@ -89,6 +122,10 @@ def _parse_args(argv=None):
     listing.add_argument('--suite', choices=SUITES, default='custom')
     report = sub.add_parser('report')
     report.add_argument('path', type=pathlib.Path)
+    compare = sub.add_parser('compare', help='Compare paired results with exact McNemar and Holm')
+    compare.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL',
+                         help='Two or more result files from the same suite')
+    compare.add_argument('--json', action='store_true', help='Print comparisons as JSON')
     args = parser.parse_args(argv)
     args.error = parser.error
     return args
@@ -328,6 +365,9 @@ def main():
     if args.command == 'list':
         for task in load_suite(args.suite):
             print(task['id'], task['kind'])
+        return
+    if args.command == 'compare':
+        _compare(args)
         return
     _run(args)
 

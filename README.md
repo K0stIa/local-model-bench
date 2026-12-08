@@ -104,6 +104,12 @@ Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/rea
 
 Use the [statistical comparison protocol and sample-size tables](docs/STATISTICS.md) to plan new runs and decide when to claim a model difference.
 
+Run `python3 -m bench compare A.jsonl B.jsonl [C.jsonl ...]` to compare matched
+task outcomes from one suite using exact McNemar and Holm correction. The
+command reports discordant counts, p-values, pass-rate differences, and task
+coverage. Add `--json` for machine-readable output. See the
+[pairing and multi-seed rules](docs/STATISTICS.md#compare-result-files).
+
 Each result row includes `score.status`. The report counts every status and prints pass@1
 with and without infrastructure errors and confirmed timeouts in the denominator. See the
 [status definitions and report fields](docs/PUBLIC_BENCHMARKS.md#attempt-statuses).
