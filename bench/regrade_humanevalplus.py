@@ -66,7 +66,8 @@ def compare(paths, emit):
                         type='difference' if changed else 'infra_error', **attempt,
                         old=dict(before, execution=old.get('execution'), error=row.get('error')),
                         new=dict(after, execution=new.get('execution'),
-                                 reference_cache_key=new.get('reference_cache_key')),
+                                 reference_cache_key=new.get('reference_cache_key'),
+                                 reference_payload_sha256=new.get('reference_payload_sha256')),
                     ))
     emit(dict(type='summary', **counts))
     return counts

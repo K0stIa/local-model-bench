@@ -53,7 +53,7 @@ The loader verifies that digest before using it. No network is needed at run tim
   JSON structural equality with numeric integer/float equivalence and a
   one-to-one bipartite match for parallel calls.
 
-**The official AST verdict drives `functional_pass`** under protocol
+**For non-truncated responses, the official AST verdict drives `functional_pass`** under protocol
 `bfcl-native-tool-calls-ast-v2`. The score stores both raw verdicts as
 `official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
 failure type and details. `strict_pass` also requires an assistant-role message
@@ -75,9 +75,15 @@ under `bfcl-native-tool-calls-ast-v2` are not comparable to earlier adapted-prot
 results; `scripts/summarize_expanded.py` refuses to combine models with different
 BFCL protocols in one summary. A non-null
 legacy `function_call` fails both checks. If the legacy adapted grader raises,
-`adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
-attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
-raw verdicts retain the checks of the received message.
+`adapted_pass` is `false` and `adapted_error` names the exception. An
+unsupported type in the AST checker's Python schema produces `status: "unknown"`
+with a `checker_exception` diagnostic. It clears the AST, functional, and
+strict passes and preserves the independent adapted verdict. On a normal
+length-limited attempt the runner records `status: "truncated"` and
+`truncated: true`, and sets `functional_pass` and `strict_pass` to `false`.
+The raw verdicts still describe the received message: even an AST pass can
+appear on a truncated row. A grader infrastructure error keeps its status and
+stops the run.
 
 Report each category separately alongside the 100-case micro-average. The
 sample gives each category equal weight. Public cases may be present in training data.
@@ -98,7 +104,10 @@ without a sampling seed uses its manifest's `profile.seed` (42 when absent); the
 manifest `seed` only selects tasks. Only the
 fresh grade decides whether an attempt is a checker exception, so a recorded
 exception does not block re-grading after a port fix. Truncated attempts are
-counted as truncated only.
+counted as truncated only. A missing or null top-level `finish_reason` falls
+back to the first choice's finish reason. `Official AST drift` counts compared
+v2 rows whose recorded boolean `official_ast_pass` differs from the fresh AST
+verdict. It is independent of the adapted-versus-fresh-AST disagreement counts.
 
 `scripts/summarize_expanded.py` refuses to combine BFCL results graded under
 different protocols, within one model or across models.

@@ -1,11 +1,14 @@
 """Offline tests for the two HumanEval+ execution phases."""
+import base64
 import builtins
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import gzip
+import hashlib
 import io
 import math
 import os
+import subprocess
 from pathlib import Path
 import struct
 import sys
@@ -113,8 +116,11 @@ class ReferenceCacheTests(unittest.TestCase):
             key = first['reference_cache_key']
             entry = self.cache / f'{key}.ref'
             data = entry.read_bytes()
+            digest = hashlib.sha256(data.partition(b'\n')[2]).hexdigest()
+            self.assertEqual(first['reference_payload_sha256'], digest)
             wrong = humanevalplus.grade(fixture, {'content': 'def solve(x): return x'})
             self.assertEqual(wrong['reference_cache_key'], key)
+            self.assertEqual(wrong['reference_payload_sha256'], digest)
             self.assertEqual(wrong['status'], 'wrong_answer')
             self.assertFalse(wrong['strict_pass'])
             self.assertEqual(execute.call_count, 5)  # reference, candidate, judge; candidate, judge
@@ -247,6 +253,62 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertFalse(score['functional_pass'])
         execute.assert_not_called()
 
+    def test_cache_write_oserror_uses_generated_payload_for_current_grade(self):
+        with (patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute,
+              patch.object(humanevalplus, '_write_cache', side_effect=OSError('disk full'))):
+            score = humanevalplus.grade(task(), {'content': 'def solve(x): return x + 1'})
+        self.assertTrue(score['functional_pass'])
+        expected = execute.call_args.kwargs['files']['expected.gz']
+        self.assertEqual(score['reference_payload_sha256'], hashlib.sha256(expected).hexdigest())
+        self.assertEqual(list(self.cache.glob('*.ref')), [])
+
+    def test_judge_accepts_large_bool_int_encodings_that_compare_equal(self):
+        fixture = task('    return [1] * 10000\n')
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return [True] * 10000'})
+        self.assertTrue(score['functional_pass'], score['execution'])
+
+    def test_judge_caps_decompressed_candidate_line(self):
+        want = b'2\n'
+        bound = 8 * len(want) + 65536
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            for size, verdict in ((bound, 'pass'), (bound + 1, 'fail')):
+                with self.subTest(size=size):
+                    # JSON trailing whitespace preserves equality if the full line is read.
+                    got = b'2' + b' ' * (size - 2) + b'\n'
+                    result, _ = humanevalplus._judge(task()['source'], gzip.compress(want), gzip.compress(got))
+                    self.assertEqual(result, verdict)
+
+    def test_fake_launcher_preserves_differential_failure_precedence(self):
+        expected = gzip.compress(b'2\n3\n')
+        for status in ('timeout_cpu', 'timeout_wall', 'runtime_error', 'oom', 'pass'):
+            for first in (None, 2, 9):
+                with self.subTest(status=status, first=first):
+                    packed = io.BytesIO()
+                    if first is not None:
+                        with gzip.GzipFile(fileobj=packed, mode='wb') as stream:
+                            stream.write(f'{first}\n'.encode())
+                            stream.flush()
+                            truncated = packed.getvalue()
+                    else:
+                        truncated = b''
+                    captured = (humanevalplus.CANDIDATE_PAYLOAD + base64.b64encode(truncated) + b'\n'
+                                if truncated else b'')
+
+                    def launch(source, **kwargs):
+                        if kwargs.get('reference_ready'):
+                            return dict(passed=status == 'pass', status=status, captured_stdout=captured)
+                        return run_fixture(source, **kwargs)
+
+                    with patch.object(humanevalplus, 'execute', side_effect=launch) as execute:
+                        result = humanevalplus._differential_grade(task()['source'], '[]', '', expected)
+                    self.assertEqual(execute.call_count, 1 if first is None and status != 'pass' else 2)
+                    wrong = status == 'pass' or first == 9
+                    self.assertEqual(result['status'], 'wrong_answer' if wrong else status)
+                    reason = ('wrong_before_failure' if first == 9 and status != 'pass' else
+                              'missing_outputs' if status == 'pass' and first != 9 else None)
+                    self.assertEqual(result.get('status_reason'), reason)
+
     def test_judge_failure_is_infrastructure_and_garbage_candidate_output_is_wrong(self):
         fixture = task()
         answer = {'content': 'def solve(x): return x + 1'}
@@ -278,6 +340,15 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertEqual(score['execution']['status_reason'], 'missing_outputs')
         self.assertFalse(score['functional_pass'])
 
+    def test_recognized_invalid_base64_is_invalid_candidate_output(self):
+        with patch.object(humanevalplus, 'execute', return_value={
+            'status': 'pass', 'passed': True, 'captured_stdout': b'CANDIDATE_PAYLOAD A\n',
+        }) as execute:
+            score = humanevalplus._differential_grade(task()['source'], '[]', '', gzip.compress(b'2\n'))
+        self.assertEqual(score['status'], 'wrong_answer')
+        self.assertEqual(score['status_reason'], 'invalid_candidate_output')
+        execute.assert_called_once()
+
     def test_find_zero_uses_residual_oracle_without_generating_or_caching_reference(self):
         fixture = task('    raise RuntimeError("should not execute")')
         fixture['source'].update(entry_point='find_zero', base_input=[[[1, 2]]], plus_input=[])
@@ -286,6 +357,8 @@ class ReferenceCacheTests(unittest.TestCase):
             wrong = humanevalplus.grade(fixture, {'content': 'def find_zero(xs): return 0'})
         self.assertEqual([good['status'], wrong['status']], ['pass', 'wrong_answer'])
         self.assertIsNone(good['reference_cache_key'])
+        self.assertIsNone(good['reference_payload_sha256'])
+        self.assertIsNone(wrong['reference_payload_sha256'])
         self.assertEqual(list(self.cache.iterdir()), [])
         self.assertEqual(execute.call_count, 2)
 
@@ -489,6 +562,48 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
 
 
 class ReferenceCaptureTests(unittest.TestCase):
+    def test_capture_oserror_is_infrastructure_and_size_error_uses_capture_failure(self):
+        for error, expected in (
+            (OSError('pipe read failed'), ('infra_error', 'capture_failed')),
+            (ValueError('too large'), ('runtime_error', 'output_limit_exceeded')),
+        ):
+            with (self.subTest(error=error), patch.object(sandbox.shutil, 'which', return_value='bwrap'),
+                  patch.object(sandbox.subprocess, 'Popen') as popen,
+                  patch.object(sandbox.os, 'killpg') as kill,
+                  patch.object(sandbox, '_read_reference_stdout', side_effect=error)):
+                result = sandbox.execute('pass', capture_reference=True,
+                                         capture_failure=('runtime_error', 'output_limit_exceeded'))
+                self.assertEqual((result['status'], result['status_reason']), expected)
+                self.assertEqual(result['stderr'], str(error))
+                self.assertFalse(result['passed'])
+                kill.assert_called_once()
+                popen.return_value.wait.assert_called_once_with()
+                popen.return_value.stdout.close.assert_called_once_with()
+
+    def test_capture_eof_gets_positive_wait_even_at_deadline(self):
+        started = 'BENCH_STARTED_fixture'
+        completed = 'BENCH_COMPLETE_fixture'
+
+        def read_eof(pipe, output, deadline):
+            output.extend(f'{started}\n{completed}\n'.encode())
+
+        with (patch.object(sandbox.shutil, 'which', return_value='bwrap'),
+              patch.object(sandbox.subprocess, 'Popen') as popen,
+              patch.object(sandbox.secrets, 'token_hex', return_value='fixture'),
+              patch.object(sandbox.time, 'monotonic', side_effect=(0, 8, 8)),
+              patch.object(sandbox, '_read_reference_stdout', side_effect=read_eof)):
+            proc = popen.return_value
+            proc.returncode = 0
+
+            def wait(*, timeout):
+                if timeout <= 0:
+                    raise subprocess.TimeoutExpired('fixture', timeout)
+
+            proc.wait.side_effect = wait
+            result = sandbox.execute('pass', capture_reference=True)
+        self.assertTrue(result['passed'])
+        self.assertGreater(proc.wait.call_args.kwargs['timeout'], 0)
+
     def test_reference_capture_enforces_its_limit(self):
         read_fd, write_fd = os.pipe()
         with os.fdopen(read_fd, 'rb') as pipe, os.fdopen(write_fd, 'wb') as output:

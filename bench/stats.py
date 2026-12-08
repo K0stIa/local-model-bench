@@ -90,6 +90,8 @@ class Run:
     protocol: str | None = None
     first_seed: int | None = None  # first entry of the manifest's sampling_seeds, if any
     unrecorded: int = 0  # planned attempts with no result and no recorded stop (scored FAIL)
+    unrun_exclusions: frozenset[Attempt] = frozenset()
+    time_budget_failures: int = 0
 
     @property
     def seeds(self) -> set[int]:
@@ -158,7 +160,10 @@ def read_run(path: Path) -> Run:
     attempts: dict[Attempt, Outcome] = {}
     planned_seeds: dict[tuple[str, int], set[int]] = {}
     missing_outcome: Outcome = False
+    budget_stopped = False
     unrecorded = 0
+    time_budget_failures = 0
+    unrun_exclusions = set()
     with path.open(encoding='utf-8') as handle:
         for number, line in enumerate(handle, 1):
             if not line.strip():
@@ -176,10 +181,12 @@ def read_run(path: Path) -> Run:
                                                           entry.get('repeat', 0))
                         planned_seeds.setdefault((task, repeat), set()).add(seed)
                     continue
-                if row.get('type') == 'stop' and row.get('reason') in (
-                    'error_requires_inspection', 'time_budget',
-                ):
-                    missing_outcome = None
+                if row.get('type') == 'stop':
+                    reason = row.get('reason')
+                    if reason == 'error_requires_inspection':
+                        missing_outcome = None
+                    elif reason == 'time_budget':
+                        budget_stopped = True
                     continue
                 if row.get('type') != 'result':
                     continue
@@ -220,7 +227,12 @@ def read_run(path: Path) -> Run:
             planned = ()
         for key in planned:
             if key not in attempts:
-                unrecorded += missing_outcome is False
+                if missing_outcome is None:
+                    unrun_exclusions.add(key)
+                elif budget_stopped:
+                    time_budget_failures += 1
+                else:
+                    unrecorded += 1
             attempts.setdefault(key, missing_outcome)
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError(f'{path}: invalid manifest: {exc}') from exc
@@ -229,24 +241,24 @@ def read_run(path: Path) -> Run:
         raise ValueError(f'{path}: expected a suite name in the manifest')
     return Run(path, suite, attempts, planned_tasks=frozenset(manifest.get('task_ids') or ()),
                protocol=manifest.get('protocol'), unrecorded=unrecorded,
-               first_seed=(_manifest_seeds(manifest, ())[:1] or [None])[0])
+               first_seed=(_manifest_seeds(manifest, ())[:1] or [None])[0],
+               unrun_exclusions=frozenset(unrun_exclusions), time_budget_failures=time_budget_failures)
 
 
 def pair_tasks(a: Run, b: Run) -> dict[int, PairedTasks]:
     """Pair by task, sampling seed and repeat on a common retained task set."""
     by_seed: dict[int, PairedTasks] = {seed: {} for seed in a.seeds & b.seeds}
-    excluded = set()
-    for key in a.attempts.keys() & b.attempts.keys():
+    matched = a.attempts.keys() & b.attempts.keys()
+    excluded = {key[0] for run in (a, b) for key, outcome in run.attempts.items()
+                if outcome is None and (key in matched or key not in run.unrun_exclusions)}
+    for key in matched:
         task, seed, _ = key
-        left, right = a.attempts[key], b.attempts[key]
-        if left is None or right is None:
-            excluded.add(task)
-        else:
-            by_seed[seed].setdefault(task, []).append((left, right))
+        if task not in excluded:
+            by_seed[seed].setdefault(task, []).append((a.attempts[key], b.attempts[key]))
 
     if not by_seed:
         return by_seed
-    retained = set.intersection(*(set(tasks) for tasks in by_seed.values())) - excluded
+    retained = set.intersection(*(set(tasks) for tasks in by_seed.values()))
     return {seed: {task: tasks[task] for task in retained} for seed, tasks in by_seed.items()}
 
 
@@ -346,6 +358,9 @@ def comparability_warnings(runs: list[Run]) -> list[str]:
         if run.unrecorded:
             warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '
                             'recorded stop (a crashed run?); scored FAIL')
+        if run.time_budget_failures:
+            warnings.append(f'{run.path}: {run.time_budget_failures} planned attempts have no result '
+                            'after time_budget; scored FAIL')
         if run.suite is None:
             warnings.append(f'{run.path}: no manifest suite, so the suites cannot be checked')
     for a, b in combinations(runs, 2):

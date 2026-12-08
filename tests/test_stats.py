@@ -103,6 +103,7 @@ class ExactTests(unittest.TestCase):
                 discordant = rng.binomialvariate(164, discordance)
                 wins = rng.binomialvariate(discordant, 0.5)
                 rejected += mcnemar(wins, discordant - wins) < 0.05
+            self.assertGreater(rejected, 0, discordance)
             self.assertLessEqual(rejected / trials, 0.05, discordance)
 
     def test_seeded_six_model_null_simulation_holm_controls_familywise_error(self):
@@ -116,6 +117,7 @@ class ExactTests(unittest.TestCase):
             pvalues = [mcnemar((a & ~b).bit_count(), (b & ~a).bit_count())
                        for a, b in combinations(models, 2)]
             rejected += min(holm(pvalues)) < 0.05
+        self.assertGreater(rejected, 0)
         self.assertLessEqual(rejected / trials, 0.05)
 
 
@@ -161,6 +163,19 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(reverse['delta_pp'], -forward['delta_pp'])
         self.assertEqual(reverse['p_holm'], forward['p'])
         self.assertEqual(reverse['verdict'], 'significant')
+
+    def test_three_file_cli_holm_applies_running_max_in_pair_order(self):
+        shared_ab = [f'ab{i}' for i in range(8)]
+        shared_ac = [f'ac{i}' for i in range(5)]
+        a = self.write_run('A', [result(task, 'pass') for task in shared_ab[:-1] + shared_ac]
+                           + [result(shared_ab[-1], 'wrong_answer')])
+        b = self.write_run('B', [result(task, 'wrong_answer') for task in shared_ab[:-1]]
+                           + [result(shared_ab[-1], 'pass'), result('bc', 'pass')])
+        c = self.write_run('C', [result(task, 'wrong_answer') for task in shared_ac]
+                           + [result('bc', 'pass')])
+        rows = self.load_comparison(a, b, c)
+        self.assertEqual([(row['p'], row['p_holm']) for row in rows],
+                         [(0.0703125, 0.1875), (0.0625, 0.1875), (1, 1)])
 
     def test_six_files_compare_all_fifteen_pairs_with_holm_including_unevaluable(self):
         tasks = [str(i) for i in range(9)]
@@ -226,19 +241,34 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((row['b'], row['c'], row['retained'], row['dropped']), (0, 1, 1, 2))
         self.assertEqual(row['delta_pp'], -100)
 
-    def test_missing_results_after_recorded_run_stop_are_excluded(self):
+    def test_infrastructure_stop_excludes_missing_attempts_while_budget_and_unknown_stop_fail_them(self):
         tasks = [str(i) for i in range(10)]
         a = self.write_run('A', [result(task, 'pass') for task in tasks])
-        cases = [('error_requires_inspection', [result('1', 'infra_error')]), ('time_budget', [])]
-        for reason, extra_results in cases:
+        cases = [('error_requires_inspection', (1, 9, 0)), ('time_budget', (9, 1, 8)),
+                 ('unknown_reason', (9, 1, 8))]
+        for reason, expected in cases:
             with self.subTest(reason=reason):
                 b = self.write_run('B', [{'type': 'manifest', 'task_ids': tasks},
-                                         result('0', 'pass'), *extra_results,
+                                         result('0', 'pass'), result('1', 'infra_error'),
                                          {'type': 'stop', 'reason': reason}])
-                row, = self.load_comparison(a, b)
-                self.assertEqual((row['retained'], row['dropped']), (1, 9))
-                self.assertEqual((row['b'], row['c'], row['p'], row['verdict']),
-                                 (0, 0, 1, 'not established'))
+                proc = self.compare(a, b)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                row, = json.loads(proc.stdout)
+                self.assertEqual((row['retained'], row['dropped'], row['b']), expected)
+                self.assertTrue(row['incomplete'])
+                self.assertEqual(row['time_budget_failures']['b'], 8 if reason == 'time_budget' else 0)
+                self.assertEqual('8 planned attempts have no result after time_budget; scored FAIL'
+                                 in proc.stderr, reason == 'time_budget')
+                self.assertEqual('no recorded stop' in proc.stderr, reason == 'unknown_reason')
+
+    def test_time_budget_stop_preserves_tasks_with_unmatched_unrun_attempts(self):
+        manifest = {'type': 'manifest', 'task_ids': ['x', 'y'], 'sampling_seeds': [42, 7]}
+        a = self.write_run('A', [manifest, result('x', 'pass'), result('y', 'pass'),
+                                 {'type': 'stop', 'reason': 'time_budget'}])
+        b = self.write_run('B', [result('x', 'wrong_answer'), result('y', 'pass')])
+        rows = self.load_comparison(a, b)
+        row, = (row for row in rows if row['sampling_seed'] == 42)
+        self.assertEqual((row['b'], row['c'], row['retained'], row['dropped']), (1, 0, 2, 0))
 
     def test_legacy_request_seed_can_identify_planned_tasks_without_manifest_seed(self):
         a = self.write_run('A', [
@@ -267,9 +297,21 @@ class CompareTests(unittest.TestCase):
     def test_legacy_rows_without_seed_metadata_match_the_harness_default(self):
         a = self.write_run('A', [{'type': 'result', 'task': 'x',
                                   'score': {'functional_pass': True}}])
-        b = self.write_run('B', [result('x', 'wrong_answer')])
-        row, = self.load_comparison(a, b)
-        self.assertEqual((row['sampling_seed'], row['b'], row['retained']), (42, 1, 1))
+        b = self.write_run('B', [result('x', 'wrong_answer', seed=42), result('x', 'pass', seed=7)])
+        rows = self.load_comparison(a, b)
+        row, = (row for row in rows if row['sampling_seed'] == 42)
+        self.assertEqual((row['sampling_seed'], row['b'], row['c'], row['retained'], row['dropped']),
+                         (42, 1, 0, 1, 0))
+
+    def test_infrastructure_on_unmatched_seed_or_repeat_drops_task_in_either_file(self):
+        a = self.write_run('A', [result(task, 'pass') for task in ('x', 'y', 'z')]
+                           + [result('x', 'infra_error', seed=7)])
+        b = self.write_run('B', [result(task, 'wrong_answer') for task in ('x', 'y', 'z')]
+                           + [result('y', 'infra_error', repeat=1)])
+        rows = self.load_comparison(a, b)
+        row, = (row for row in rows if row['sampling_seed'] == 42)
+        self.assertEqual((row['sampling_seed'], row['b'], row['c'], row['retained'], row['dropped']),
+                         (42, 1, 0, 1, 2))
 
     def test_exactly_five_percent_dropped_is_not_flagged_incomplete(self):
         rows = [result(str(i), 'pass') for i in range(20)]
@@ -385,7 +427,7 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(roles['seed', 2], 'sensitivity')
             self.assertIn('different first sampling seeds', proc.stderr)
 
-    def test_budget_stop_on_a_later_seed_shrinks_the_claim_seed_and_says_so(self):
+    def test_budget_stop_on_a_later_seed_scores_fail_and_keeps_all_claim_tasks(self):
         tasks = [str(i) for i in range(20)]
         manifest = {'type': 'manifest', 'task_ids': tasks, 'suite': 's', 'repeat': 1,
                     'sampling_seeds': [42, 43]}
@@ -394,12 +436,20 @@ class CompareTests(unittest.TestCase):
         stopped.append({'type': 'stop', 'reason': 'time_budget'})
         a = self.write_run('A', [manifest, *stopped])
         b = self.write_run('B', [manifest, *full])
-        rows = {(r['analysis'], r['sampling_seed']): r for r in self.load_comparison(a, b)}
+        proc = self.compare(a, b)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = {(r['analysis'], r['sampling_seed']): r for r in json.loads(proc.stdout)}
         claim = rows['seed', 42]
         self.assertEqual(claim['role'], 'claim')
-        # Seed 42 finished for both models, yet half its tasks are dropped by the seed-43 stop.
-        self.assertEqual((claim['retained'], claim['dropped']), (10, 10))
-        self.assertTrue(claim['incomplete'])
+        self.assertEqual(claim['c'], 0)
+        self.assertEqual(rows['seed', 43]['c'], 10)
+        for row in rows.values():
+            self.assertEqual((row['retained'], row['dropped']), (20, 0))
+            self.assertFalse(row['incomplete'])
+            self.assertEqual(row['time_budget_failures'], {'a': 10, 'b': 0})
+        warning = '10 planned attempts have no result after time_budget; scored FAIL'
+        self.assertIn(warning, proc.stderr)
+        self.assertNotIn('no recorded stop', proc.stderr)
 
     def test_unevaluable_pairs_are_flagged_in_json_and_crashed_runs_warn(self):
         manifest = {'type': 'manifest', 'task_ids': ['x', 'y', 'z'], 'suite': 's', 'repeat': 1,

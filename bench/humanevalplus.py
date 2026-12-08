@@ -171,7 +171,11 @@ def _reference_outputs(row, serialized_inputs, count, key):
                 return payload, None
             payload, failure = _generate_reference(row, serialized_inputs, count)
             if failure is None:
-                _write_cache(path, key, payload)
+                try:
+                    _write_cache(path, key, payload)
+                except OSError:
+                    # The validated payload is still usable for this attempt.
+                    pass
             return payload, failure
     except (OSError, RuntimeError) as error:
         return _reference_failure('reference_not_ready', detail=str(error))
@@ -252,8 +256,8 @@ def _judge_source(row):
     """Trusted comparison in its own sandbox run: it never executes candidate code.
 
     The expected and produced streams arrive as read-only files and are read line by line; a
-    candidate line may be at most twice the expected one, so a decompression bomb cannot exhaust
-    the judge. The produced stream may be a truncated prefix (the candidate crashed or timed out):
+    candidate line is bounded relative to the expected one to limit decompression while allowing
+    equal values with different encodings. The produced stream may be a truncated prefix (the candidate crashed or timed out):
     the verdict is then `prefix` when every produced line matched and `fail` on the first mismatch.
     """
     return VALUE_CODEC + ORACLE + f'''
@@ -266,7 +270,7 @@ try:
     verdict = 'pass'
     for want in expected:
         try:
-            got = produced.readline(2 * len(want) + 4096)
+            got = produced.readline(8 * len(want) + 65536)
         except EOFError:
             got = b''
         if not got:
@@ -349,7 +353,7 @@ def grade(task, msg):
     code, strict = extract_code(msg.get('content') or '')
     inputs = row['base_input'] + row['plus_input']
     serialized_inputs = reference_values.encode(inputs)
-    key = None
+    key = payload_sha256 = None
     if row['entry_point'] == 'find_zero':
         execution = execute(_find_zero_source(row, serialized_inputs, code), **LIMITS,
                             reference_ready=REFERENCE_READY)
@@ -357,6 +361,7 @@ def grade(task, msg):
         key = _cache_key(task['id'], serialized_inputs)
         payload, execution = _reference_outputs(row, serialized_inputs, len(inputs), key)
         if execution is None:
+            payload_sha256 = hashlib.sha256(payload).hexdigest()
             execution = _differential_grade(row, serialized_inputs, code, payload)
     return {
         'status': execution['status'],
@@ -365,4 +370,5 @@ def grade(task, msg):
         'execution': execution,
         'input_cases': len(inputs),
         'reference_cache_key': key,
+        'reference_payload_sha256': payload_sha256,
     }

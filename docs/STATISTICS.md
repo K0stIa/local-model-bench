@@ -175,22 +175,25 @@ repeat index means 0. Supply one final result per attempt after applying the
 recorded retry policy. The command rejects duplicate result keys.
 
 The command scores `score.status` and legacy fields using the primary scoring
-rules above. It counts a planned attempt with a missing result and no recorded
-cause as FAIL. It excludes attempts left unrun after a recorded infrastructure
-or run-budget stop: the model did not fail those tasks, the harness stopped
-before it could try them. This is a rule of `compare`, added in WOR-297, and
-not part of the WOR-289 scoring list above: a model that exhausts a shared,
-order-dependent time budget is not scored as failing the tasks it never saw.
-Confirm it before relying on a budget-stopped run. Because a task must be retained on every seed, a budget stop during a later seed also removes those tasks from the claim seed's row; `dropped` on that row shows it and rows with more than 5% dropped are marked `underpowered / incomplete`. A run that spends the whole `--budget` therefore
-shows a large `dropped` count and the `underpowered / incomplete` flag instead
-of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
+rules above. A planned attempt with no result counts as FAIL after a
+`time_budget` stop or when there is no recognized stop reason. The budget
+measures the model's own time cost: attempts it did not reach within the
+budget count toward its score. A later budget stop leaves matched tasks in
+the claim seed's retained set. The command warns on stderr and includes
+`time_budget_failures` on each JSON comparison row, with run-wide counts
+for `a` and `b` (zero if none). These counts include missing attempts even
+when their keys cannot be paired. An `error_requires_inspection` stop still
+excludes unrun attempts because the stop is an infrastructure failure.
+The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
 planned keys can use sampling seeds observed in the results when the manifest
 has none.
 
 For each pair, the command retains tasks with a matched attempt on every
-shared seed. An exclusion on either side of a matched attempt drops the task
-from all of that pair's analyses. Repeats without a matched key are omitted.
+shared seed. A recorded infrastructure failure in either file drops the task
+from all of that pair's analyses, even when its seed or repeat has no matching
+key. An unrun attempt excluded after a recorded stop drops the task only when
+its key is matched. Other attempts without a matched key are omitted.
 The dropped count uses the union of task IDs in the two files, including
 planned tasks. More than 5% dropped triggers `underpowered / incomplete`.
 With no retained tasks the pair is unevaluable, `Δ` is unavailable, and `p=1`

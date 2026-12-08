@@ -13,6 +13,7 @@ from .core import select_tasks
 from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
 from .metadata import git_state, source_digest
 from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals
 from .status import Status, status_metrics
 from .suites import grade, load_suite
 
@@ -22,8 +23,6 @@ SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
 def _report(path, output_format='json'):
-    from .reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals
-
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     scores = [row for row in rows if row.get('type') == 'result']
     efficiency = suite_efficiency(scores)
@@ -66,8 +65,11 @@ def _compare(args):
 
     if args.json:
         bases = {'majority': 'task_majority_over_seeds_and_repeats', 'seed': 'task_majority_over_repeats'}
+        budget_failures = {str(run.path): run.time_budget_failures for run in runs}
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
-                               unevaluable=row.unevaluable, test_basis=bases.get(row.analysis))
+                               unevaluable=row.unevaluable, test_basis=bases.get(row.analysis),
+                               time_budget_failures={'a': budget_failures[row.file_a],
+                                                     'b': budget_failures[row.file_b]})
                           for row in comparisons], indent=2))
         return
 
