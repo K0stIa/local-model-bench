@@ -174,16 +174,18 @@ class CpuEvidenceAndTracebackTests(unittest.TestCase):
 
 
 class HumanEvalPlusStatusTests(unittest.TestCase):
-    task = {'source': {'entry_point': 'f', 'atol': 0, 'base_input': [[0]],
-                       'plus_input': [], 'prompt': 'def f(x):\n', 'canonical_solution': '    return x\n'}}
+    # The residual oracle has no reference cache, so the fake launcher tests
+    # candidate setup and diagnostic truncation independently of generation.
+    task = {'source': {'entry_point': 'find_zero', 'atol': 0,
+                       'base_input': [[[0, 1]]], 'plus_input': []}}
 
     def grade_fake(self, **outcome):
         with (patch('bench.sandbox.shutil.which', return_value='bwrap'),
               patch('bench.sandbox.subprocess.Popen', side_effect=fake_launcher(**outcome)),
               patch('bench.sandbox.os.killpg')):
-            return grade(self.task, {'content': 'def f(x): return x'})
+            return grade(self.task, {'content': 'def find_zero(xs): return 0'})
 
-    def test_reference_failure_is_infra_error_before_marker(self):
+    def test_candidate_setup_failure_is_infra_error_before_marker(self):
         for outcome in ({'stderr': traceback_for('AssertionError')},
                         {'returncode': 137}, {'wall_timeout': True, 'stdout': 'not REFERENCE_READY\n'}):
             with self.subTest(outcome=outcome):
