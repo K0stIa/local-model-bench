@@ -68,7 +68,8 @@ integer `request.seed` that matches the row's `sampling_seed` and belongs to
 the manifest's attempt plan. A row can omit `sampling_seed` only when the
 manifest has a single sampling seed. The auditor uses that seed. For legacy
 manifests without `sampling_seeds`, the auditor takes the seed from
-`profile.seed` or falls back to the manifest's `seed`. A missing
+`profile.seed` or falls back to 42, the seed the legacy client sent when the
+profile had none. The manifest's `seed` only selects tasks. A missing
 `request.seed` fails the audit for all traces.
 
 The November 7 task ID list uses selection seed 42 for

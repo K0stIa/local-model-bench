@@ -59,6 +59,7 @@ MANIFEST_CLAIMS = {
 PUBLICATION_METADATA = {"protocol", "raw_traces_published", "pending_models"}
 SUITES = {"custom", "humaneval", "humanevalplus", "bfcl", "assist-mini"}
 MISSING = object()
+LEGACY_SAMPLING_SEED = 42
 
 
 @dataclass
@@ -146,7 +147,9 @@ def manifest_plan(record, path):
     if not isinstance(created, str):
         created = None
     legacy_seed = profile.get("seed") if profile is not None else None
-    sampling_seeds = record.get("sampling_seeds", [seed if legacy_seed is None else legacy_seed])
+    # Legacy clients sent `{"seed": 42, **profile}`. The manifest `seed` only chose
+    # the tasks, so it is not the sampling seed.
+    sampling_seeds = record.get("sampling_seeds", [LEGACY_SAMPLING_SEED if legacy_seed is None else legacy_seed])
     if (not isinstance(sampling_seeds, list) or not sampling_seeds
             or any(type(value) is not int for value in sampling_seeds)
             or len(set(sampling_seeds)) != len(sampling_seeds)):

@@ -781,9 +781,13 @@ class IndependentAuditTests(unittest.TestCase):
         manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
         del manifest["sampling_seeds"]
         manifest["task_ids"] = [row["task"]]
-        for profile, planned, wrong in (({"seed": 0}, 0, 42), ({}, 42, 7)):
-            with self.subTest(profile=profile):
+        # The legacy client sent `{"seed": 42, **profile}`, whatever the manifest `seed`.
+        for profile, planned, wrong, selection_seed in (
+            ({"seed": 0}, 0, 42, 42), ({}, 42, 7, 42), ({}, 42, 7, 7), ({"seed": 0}, 0, 7, 7),
+        ):
+            with self.subTest(profile=profile, manifest_seed=selection_seed):
                 manifest["profile"] = profile
+                manifest["seed"] = selection_seed
                 row["request"]["seed"] = planned
                 self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
                 self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
