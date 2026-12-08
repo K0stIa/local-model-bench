@@ -167,5 +167,10 @@
     }
   },
   "license": "Apache-2.0",
-  "protocol": "native-tool-calls-exact-alternatives-v1 (adapted, not official BFCL scoring)"
+  "protocol": "bfcl-native-tool-calls-ast-v2",
+  "ast_checker": {
+    "path": "berkeley-function-call-leaderboard/bfcl_eval/eval_checker/ast_eval/ast_checker.py",
+    "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+    "sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+  }
 }

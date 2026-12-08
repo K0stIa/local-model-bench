@@ -9,6 +9,7 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from bench import bfcl
 from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
@@ -63,6 +64,12 @@ def audit(root):
                 assert manifest['seed'] == 42 and manifest['repeat'] == 1
                 assert manifest.get('selection_seed', 42) == 42
                 assert manifest.get('sampling_seeds', [42]) == [42]
+                protocol = manifest['protocol']
+                if suite == 'bfcl' and sources:
+                    expected_protocol = sources[0]['protocol']
+                    if protocol != expected_protocol:
+                        raise AssertionError(
+                            f'{name}: mixed BFCL protocols in {path.name}: {expected_protocol!r} and {protocol!r}')
                 runtime, profile = manifest['runtime_manifest'], manifest['profile']
                 expected_profile = ({'temperature': 0, 'seed': 42, 'max_tokens': 4096, 'reasoning_effort': 'low'}
                                     if name == 'gptoss20' else {'temperature': 0, 'seed': 42, 'max_tokens': 2048, 'chat_template_kwargs': {'enable_thinking': False}})
@@ -89,7 +96,7 @@ def audit(root):
                 results.extend(part)
                 sources.append({'result_file_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                                 'attempted': len(part), 'git_commit': manifest['git_commit'],
-                                'source_sha256': manifest['source_sha256'], 'protocol': manifest['protocol'],
+                                'source_sha256': manifest['source_sha256'], 'protocol': protocol,
                                 'request_timeout_s': manifest['timeout'], 'profile': profile,
                                 'runtime': {k: runtime[k] for k in RUNTIME_KEYS if k in runtime}})
             validate_coverage(results, tasks)
@@ -126,12 +133,21 @@ def audit(root):
             }, results)
         models[name] = {
             'suites': suites,
+            'bfcl_protocol': suites['bfcl']['provenance'][0]['protocol'],
             'bfcl_common_60': sum(suites['bfcl']['categories'][c]['functional'] for c in ('simple_python', 'multiple', 'irrelevance')),
             **suite_efficiency(all_rows),
         }
+    protocols = {model['bfcl_protocol'] for model in models.values()}
+    if len(protocols) != 1:
+        # Adapted and official-AST BFCL verdicts are not comparable side by side.
+        raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
-            'protocol': 'adapted public/synthetic; not official leaderboard scores',
+            'protocol': (BFCL_AST_LABEL if protocols == {bfcl.PROTOCOL} else ADAPTED_LABEL),
             'raw_traces_published': False, 'models': models}
+
+ADAPTED_LABEL = 'adapted public/synthetic; not official leaderboard scores'
+BFCL_AST_LABEL = 'adapted public/synthetic benchmarks (BFCL graded with the official AST checker port, see bfcl_protocol); not official leaderboard scores'
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

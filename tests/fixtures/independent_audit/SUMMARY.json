@@ -414,6 +414,7 @@
           }
         }
       },
+      "bfcl_protocol": "bfcl-synthetic-fixture-v1",
       "bfcl_common_60": 3,
       "tokens": {
         "attempts": 12,
@@ -835,6 +836,7 @@
           }
         }
       },
+      "bfcl_protocol": "bfcl-synthetic-fixture-v1",
       "bfcl_common_60": 3,
       "tokens": {
         "attempts": 12,
