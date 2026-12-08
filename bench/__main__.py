@@ -16,7 +16,8 @@ from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, tas
 from .status import Status, status_metrics
 from .suites import grade, load_suite
 
-MAX_SAMPLING_SEED = 2**32 - 1
+# 0xFFFFFFFF is llama.cpp's LLAMA_DEFAULT_SEED (random), so it is excluded too.
+MAX_SAMPLING_SEED = 2**32 - 2
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 

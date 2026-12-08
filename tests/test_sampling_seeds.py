@@ -185,7 +185,7 @@ class SamplingSeedTests(unittest.TestCase):
                 self.run_benchmark('--dry-run', *flags, limit=1)
 
     def test_negative_or_oversized_sampling_seeds_are_rejected(self):
-        for value in ('--sampling-seeds=-1,2', '--sampling-seeds=4294967296'):
+        for value in ('--sampling-seeds=-1,2', '--sampling-seeds=4294967295'):
             with self.subTest(value=value), self.assertRaises(SystemExit), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.run_benchmark('--dry-run', value, limit=1)
