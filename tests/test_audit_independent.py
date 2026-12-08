@@ -1,4 +1,5 @@
 import ast
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -6,6 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from bench.metrics import task_account, turn_account
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -14,6 +18,12 @@ FIXTURE = REPO / "tests" / "fixtures" / "independent_audit"
 ALPHA_HUMANEVAL = "synthetic-alpha/full-humanevalplus.jsonl"
 ALPHA_RESUME = "synthetic-alpha/full-humanevalplus-resume.jsonl"
 BETA_HUMANEVAL = "synthetic-beta/full-humanevalplus.jsonl"
+STATUS_TRACE = "status.jsonl"
+
+spec = importlib.util.spec_from_file_location("expanded_summary", SCRIPT.with_name("summarize_expanded.py"))
+exporter = importlib.util.module_from_spec(spec)
+with patch.object(sys, "path", sys.path.copy()):
+    spec.loader.exec_module(exporter)
 
 
 class IndependentAuditTests(unittest.TestCase):
@@ -47,6 +57,16 @@ class IndependentAuditTests(unittest.TestCase):
     def write_summary(self, summary):
         self.summary.write_text(json.dumps(summary))
 
+    def bench_report(self, name):
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name)],
+            cwd=REPO, capture_output=True, text=True, check=True,
+        ).stdout
+
+    def status_report(self):
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        return json.loads(self.bench_report(STATUS_TRACE))
+
     def summary_metrics(self, stdout, group):
         prefix = group + " "
         line = next(line for line in stdout.splitlines() if line.startswith(prefix))
@@ -57,16 +77,34 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_ast_allows_only_absolute_stdlib_imports(self):
         tree = ast.parse(SCRIPT.read_text(), filename=str(SCRIPT))
+        sys_attributes = {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and node.attr in {"exit", "stderr"}
+        }
+        sys_names = {"sys"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                sys_names.update(alias.asname or alias.name for alias in node.names if alias.name == "sys")
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 self.assertEqual(node.level, 0)
                 modules = [node.module]
+                if node.module == "sys":
+                    self.assertTrue(all(alias.name in {"exit", "stderr"} for alias in node.names))
             else:
+                self.assertFalse(isinstance(node, ast.Name) and node.id == "__import__")
+                self.assertFalse(isinstance(node, ast.Attribute) and node.attr == "__import__")
+                self.assertFalse(isinstance(node, ast.Constant) and node.value == "__import__")
+                if isinstance(node, ast.Name) and node.id in sys_names:
+                    self.assertIn(node, sys_attributes, "only sys.exit and sys.stderr may be accessed")
                 continue
+            self.assertTrue(all(alias.name != "__import__" for alias in node.names))
             for module in modules:
-                self.assertIn(module.split(".")[0], sys.stdlib_module_names)
+                package = module.split(".")[0]
+                self.assertNotIn(package, {"bench", "importlib", "runpy"})
+                self.assertIn(package, sys.stdlib_module_names)
 
     def test_reproduces_summary_for_two_models_and_three_suites_with_resume(self):
         result = self.run_audit()
@@ -99,16 +137,251 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertNotIn("predicted_ms", beta)
 
     def test_accepts_bench_report_json_for_one_group(self):
-        trace = self.raw / BETA_HUMANEVAL
-        report = subprocess.run(
-            [sys.executable, "-B", "-m", "bench", "report", str(trace)],
-            cwd=REPO, capture_output=True, text=True, check=True,
-        )
-        self.summary.write_text(report.stdout)
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        output = self.bench_report(STATUS_TRACE)
+        report = json.loads(output)
+        self.assertEqual((report["truncated"], report["length_finishes"]), (1, 2))
+        self.assertEqual(report["pass_at_1_without_exclusions"], 0.25)
+        self.assertEqual(report["pass_at_1_with_exclusions"], 0.5)
+        self.assertEqual(report["pass_at_1_denominator_with_exclusions"], 2)
+        self.assertEqual(report["tokens"]["completion_tokens_total"], 18)
+        self.assertEqual(report["time"]["total_wall_s"], 1.0255)
+        self.summary.write_text(output)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("4 attempts", result.stdout)
+        self.assert_audit_failed("requires exactly one model/suite group")
+
+    def test_accepts_current_and_legacy_reports_for_legacy_trace(self):
+        report = json.loads(self.bench_report(BETA_HUMANEVAL))
+        self.write_summary(report)
         result = self.run_audit("--trace-glob", BETA_HUMANEVAL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("3 attempts", result.stdout)
-        self.assert_audit_failed("requires exactly one model/suite group")
+
+        legacy = {key: report[key] for key in (
+            "attempted", "functional", "strict", "truncated", "errors", "wall_seconds",
+        )}
+        self.write_summary(legacy)
+        result = self.run_audit("--trace-glob", BETA_HUMANEVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mutating_status_counts_rates_or_nested_totals_fails(self):
+        report = self.status_report()
+        for field in (
+            "timeout_cpu", "truncated", "length_finishes", "pass_at_1_without_exclusions",
+            "pass_at_1_with_exclusions", "pass_at_1_denominator_with_exclusions",
+            "tokens.prompt_tokens_total", "tokens.completion_tokens_total", "tokens.total_tokens",
+            "time.total_wall_s", "time.total_prefill_s", "time.total_decode_s",
+        ):
+            with self.subTest(field=field):
+                mutated = dict(report)
+                group, _, key = field.rpartition(".")
+                if group:
+                    mutated[group] = dict(report[group], **{key: report[group][key] + 1})
+                else:
+                    mutated[key] += 1
+                self.write_summary(mutated)
+                self.assert_audit_failed(f"synthetic/assist-mini.{field}", "--trace-glob", STATUS_TRACE)
+
+    def test_status_must_agree_with_functional_verdict_in_both_directions(self):
+        self.write_summary(self.status_report())
+        for index, status in ((1, "wrong_answer"), (2, "pass")):
+            with self.subTest(status=status):
+                shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+                rows = self.read_trace(STATUS_TRACE)
+                rows[index]["score"]["status"] = status
+                self.write_trace(STATUS_TRACE, rows)
+                self.assert_audit_failed("score.status disagrees with functional_pass",
+                                         "--trace-glob", STATUS_TRACE)
+
+    def test_missing_status_in_mixed_trace_is_inferred_from_evidence(self):
+        self.write_summary(self.status_report())
+        rows = self.read_trace(STATUS_TRACE)
+        score = rows[2]["score"]
+        del score["status"]
+        score["execution"]["cpu_limit_s"] = 60
+        self.write_trace(STATUS_TRACE, rows)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        score["execution"]["wall_s"] = 59
+        self.write_trace(STATUS_TRACE, rows)
+        self.assert_audit_failed(".timeout_cpu", "--trace-glob", STATUS_TRACE)
+
+    def test_report_compares_nulls_for_missing_measurements_and_no_included_attempts(self):
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        manifest, row = self.read_trace(STATUS_TRACE)[:2]
+        manifest["task_ids"] = [row["task"]]
+        row["score"] = {"functional_pass": False, "strict_pass": False, "status": "timeout_wall"}
+        row["tokens"]["total_tokens"] = None
+        row["time"]["wall_s"] = None
+        self.write_trace(STATUS_TRACE, [manifest, row])
+        report = json.loads(self.bench_report(STATUS_TRACE))
+        self.assertIsNone(report["pass_at_1_with_exclusions"])
+        self.assertEqual(report["pass_at_1_denominator_with_exclusions"], 0)
+        self.assertIsNone(report["tokens"]["total_tokens"])
+        self.assertIsNone(report["time"]["total_wall_s"])
+        self.write_summary(report)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        report["pass_at_1_denominator_with_exclusions"] = None
+        self.write_summary(report)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        report["pass_at_1_with_exclusions"] = 0.0
+        report["tokens"]["total_tokens"] = 12
+        report["time"]["total_wall_s"] = 0.1
+        self.write_summary(report)
+        error = self.assert_audit_failed(".pass_at_1_with_exclusions", "--trace-glob", STATUS_TRACE)
+        self.assertIn(".tokens.total_tokens", error)
+        self.assertIn(".time.total_wall_s", error)
+
+    def test_expanded_summary_checks_category_statuses_and_model_totals(self):
+        report = self.status_report()
+        category = {key: value for key, value in report.items() if key not in (
+            "errors", "wall_seconds", "length_finishes", "tokens", "time",
+        )}
+        resource_exit = {"task": "assist-mini/actions/2", "returncode": 137, "wall_s": 60.05,
+                         "wall_timeout": False, "status": "timeout_cpu"}
+        suite = dict(report, transport_or_runner_errors=report["errors"], categories={"actions": category},
+                     resource_limit_exits=[resource_exit], median_response_wall_s=0.100041,
+                     median_decode_tokens_s=25)
+        model = {"suites": {"assist-mini": suite}, "tokens": report["tokens"], "time": report["time"]}
+        summary = {"full_attempts": report["attempted"], "models": {"synthetic": model}}
+        self.write_summary(summary)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        category["infra_error"] += 1
+        model["tokens"] = dict(model["tokens"], total_tokens=0)
+        resource_exit["status"] = "oom"
+        self.write_summary(summary)
+        error = self.assert_audit_failed(".categories.actions.infra_error", "--trace-glob", STATUS_TRACE)
+        self.assertIn("models.synthetic.tokens.total_tokens", error)
+        self.assertIn(".resource_limit_exits", error)
+
+    def test_all_error_rows_have_null_response_medians(self):
+        self.status_report()
+        manifest, *rows = self.read_trace(STATUS_TRACE)
+        row = rows[2]
+        manifest["task_ids"] = [row["task"]]
+        self.write_trace(STATUS_TRACE, [manifest, row])
+        category = exporter.score_metrics([row])
+        suite = dict(category, length_finishes=1, transport_or_runner_errors=1,
+                     median_response_wall_s=None, median_decode_tokens_s=None,
+                     categories={"actions": category})
+        self.write_summary({"full_attempts": 1, "models": {"synthetic": {"suites": {"assist-mini": suite}}}})
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_task_ids_keep_first_failure_order_across_repeats(self):
+        self.status_report()
+        manifest, first, second, _, _ = self.read_trace(STATUS_TRACE)
+        bad = {"functional_pass": False, "strict_pass": False, "status": "wrong_answer"}
+        manifest.update(task_ids=[first["task"], second["task"]], repeat=2)
+        rows = [first, dict(second, score=bad), dict(first, repeat=1, score=bad),
+                dict(second, repeat=1, score=dict(bad, status="format_error"))]
+        self.write_trace(STATUS_TRACE, [manifest, *rows])
+        category = exporter.score_metrics(rows)
+        suite = dict(category, transport_or_runner_errors=0, categories={"actions": category},
+                     failed_task_ids=[second["task"], first["task"]],
+                     failed_task_statuses={second["task"]: "format_error", first["task"]: "wrong_answer"})
+        summary = {"full_attempts": 4, "models": {"synthetic": {"suites": {"assist-mini": suite}}}}
+        self.write_summary(summary)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        suite["failed_task_ids"].reverse()
+        self.write_summary(summary)
+        self.assert_audit_failed(".failed_task_ids", "--trace-glob", STATUS_TRACE)
+
+    def test_accepts_actual_exporter_summary_and_checks_its_metrics(self):
+        model_name = "synthetic-alpha"
+        profile = {"temperature": 0, "seed": 42, "max_tokens": 2048,
+                   "chat_template_kwargs": {"enable_thinking": False}}
+        suites = {
+            "humanevalplus": [("HumanEval/0", None), ("HumanEval/163", None)],
+            "bfcl": [("bfcl_simple_python_0", "simple_python"), ("bfcl_multiple_0", "multiple"),
+                     ("bfcl_irrelevance_0", "irrelevance")],
+            "assist-mini": [("assist-mini/actions/0", "actions")],
+        }
+        fixture_tasks = {}
+        for suite, task_categories in suites.items():
+            tasks, rows = [], []
+            for task_id, category in task_categories:
+                task = {"id": task_id, "messages": [], "source": {"base_input": [[1]], "plus_input": []}}
+                if category is not None:
+                    task["category"] = category
+                tasks.append(task)
+                score = {"functional_pass": True, "strict_pass": True, "status": "pass", "input_cases": 1}
+                finish = "stop"
+                if task_id == "HumanEval/163":
+                    score = {"functional_pass": False, "strict_pass": False, "input_cases": 1,
+                             "execution": {"returncode": 137, "wall_s": 60.04, "timeout": False}}
+                if category == "multiple":
+                    finish = "length"
+                    score = {"functional_pass": False, "strict_pass": False, "status": "truncated"}
+                response = {
+                    "model": "fixture.gguf", "choices": [{"message": {}, "finish_reason": finish}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+                              "completion_tokens_details": {"reasoning_tokens": 1}},
+                    "timings": {"prompt_ms": 1.234567, "predicted_ms": 10.123456,
+                                "predicted_per_second": 20},
+                }
+                prior_response = response
+                if suite == "assist-mini":
+                    prior_response = {"usage": {"prompt_tokens": 10}, "timings": {"predicted_ms": 10.123456}}
+                account = task_account([turn_account(prior_response, 0.19), turn_account(response, 0.12345)])
+                row = dict(type="result", task=task_id, model=model_name, repeat=0, score=score,
+                           wall_s=account["time"]["wall_s"], response=response, finish_reason=finish,
+                           request=exporter.build_body(model_name, task, profile),
+                           tokens=account["tokens"], time=account["time"],
+                           request_accounts=account["requests_detail"])
+                rows.append(row)
+            fixture_tasks[suite] = tasks
+            manifest = dict(type="manifest", model=model_name, suite=suite, seed=42, repeat=1,
+                            task_ids=[task["id"] for task in tasks], profile=profile,
+                            runtime_manifest={"model_file": "fixture.gguf"}, git_commit="fixture",
+                            source_sha256="fixture", protocol="fixture", timeout=10)
+            self.write_trace(f"{model_name}/full-{suite}.jsonl", [manifest, *rows])
+        (self.raw / ALPHA_RESUME).unlink()
+        with (patch.object(exporter, "MODELS", (model_name,)),
+              patch.object(exporter, "SUITES", {suite: len(tasks) for suite, tasks in fixture_tasks.items()}),
+              patch.object(exporter, "load_suite", side_effect=fixture_tasks.__getitem__)):
+            summary = exporter.audit(self.raw)
+        # The exporter hardcodes the full publication's attempt count.
+        summary["full_attempts"] = sum(map(len, fixture_tasks.values()))
+        self.write_summary(summary)
+        glob = ("--trace-glob", f"{model_name}/*.jsonl")
+        result = self.run_audit(*glob)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metrics = self.summary_metrics(result.stdout, f"{model_name}/bfcl")
+        self.assertEqual(metrics["total_tokens"], 72)
+        self.assertAlmostEqual(metrics["predicted_ms"], 60.741)
+
+        model = summary["models"][model_name]
+        bfcl = model["suites"]["bfcl"]
+        plus = model["suites"]["humanevalplus"]
+        diffs = [
+            (bfcl, "length_finishes", ".suites.bfcl.length_finishes"),
+            (bfcl["failed_task_statuses"], "bfcl_multiple_0", ".failed_task_statuses.bfcl_multiple_0"),
+            (bfcl["categories"]["multiple"], "truncated", ".categories.multiple.truncated"),
+            (bfcl["categories"]["simple_python"], "pass_at_1_with_exclusions",
+             ".categories.simple_python.pass_at_1_with_exclusions"),
+            (plus["resource_limit_exits"][0], "status", ".resource_limit_exits"),
+        ]
+        for label, group in (("", model), (".suites.bfcl", bfcl)):
+            for section in ("tokens", "time"):
+                for key in group[section]:
+                    diffs.append((group[section], key, f"models.{model_name}{label}.{section}.{key}"))
+        for obj, key, _ in diffs:
+            obj[key] = 999 if obj[key] != 999 else 998
+        self.write_summary(summary)
+        error = self.assert_audit_failed(".length_finishes", *glob)
+        for _, _, path in diffs:
+            self.assertIn(path, error)
 
     def test_mutating_published_counters_categories_or_sums_fails_with_diff(self):
         for keys in (
@@ -135,6 +408,14 @@ class IndependentAuditTests(unittest.TestCase):
         trace = self.raw / ALPHA_RESUME
         trace.write_text(trace.read_text().replace("Synthetic response.", "Changed synthetic response."))
         self.assert_audit_failed("models.synthetic-alpha.suites.humanevalplus.provenance")
+
+    def test_flipped_raw_verdict_fails_unchanged_summary_without_provenance(self):
+        name = "synthetic-alpha/full-bfcl.jsonl"
+        rows = self.read_trace(name)
+        row = next(row for row in rows[1:] if row["score"]["strict_pass"])
+        row["score"].update(functional_pass=False, strict_pass=False)
+        self.write_trace(name, rows)
+        self.assert_audit_failed("models.synthetic-alpha.suites.bfcl.functional")
 
     def test_published_per_file_attempt_count_is_checked(self):
         summary = json.loads(self.summary.read_text())
@@ -171,19 +452,76 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_trace("duplicate.jsonl", self.read_trace(ALPHA_RESUME))
         self.assert_audit_failed("duplicate attempt")
 
-    def test_distinct_seeds_and_repeats_are_independent_identities(self):
+    def test_missing_repeat_fails_coverage(self):
         manifest, row, _ = self.read_trace(ALPHA_HUMANEVAL)
         manifest.update(task_ids=[row["task"]], repeat=2)
         self.write_trace("first.jsonl", [manifest, row, dict(row, repeat=1)])
-        self.write_trace("second.jsonl", [dict(manifest, seed=99, repeat=1), row])
         self.write_summary({
-            "attempted": 3, "functional": 3, "strict": 3, "truncated": 0,
-            "errors": 0, "wall_seconds": 0.3,
+            "attempted": 2, "functional": 2, "strict": 2, "truncated": 0,
+            "errors": 0, "wall_seconds": 0.2,
         })
         result = self.run_audit("--trace-glob", "*.jsonl")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.write_trace("first.jsonl", [manifest, row])
         self.assert_audit_failed("repeat=1 seed=42", "--trace-glob", "*.jsonl")
+
+    def test_manifests_with_different_seeds_or_profiles_fail(self):
+        rows = self.read_trace(ALPHA_RESUME)
+        for key, value in (("seed", 99), ("profile", {"temperature": 1})):
+            with self.subTest(key=key):
+                self.write_trace(ALPHA_RESUME, [dict(rows[0], **{key: value}), *rows[1:]])
+                self.assert_audit_failed(f"manifest {key}", "--trace-glob", "synthetic-alpha/full-humanevalplus*.jsonl")
+
+    def test_resume_manifest_cannot_extend_the_original_even_if_coverage_matches(self):
+        manifest, first, second = self.read_trace(ALPHA_RESUME)
+        original, _, _ = self.read_trace(ALPHA_HUMANEVAL)
+        extra = "HumanEval/999"
+        manifest["task_ids"] = [*original["task_ids"], extra]
+        self.write_trace(ALPHA_RESUME, [manifest, first, second, dict(first, task=extra)])
+        self.assert_audit_failed("resume manifest task_ids outside original")
+
+    def test_creation_times_identify_original_when_resume_sorts_first(self):
+        original = self.read_trace(ALPHA_HUMANEVAL)
+        resume = self.read_trace(ALPHA_RESUME)
+        resume[0]["created_utc"] = "2026-01-02T00:00:00+00:00"
+        self.write_trace("z-original.jsonl", original)
+        self.write_trace("a-resume.jsonl", resume)
+        self.write_summary({
+            "attempted": 3, "functional": 2, "strict": 1, "truncated": 1,
+            "errors": 0, "wall_seconds": 0.6,
+        })
+        result = self.run_audit("--trace-glob", "*.jsonl")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_independent_coverage_requires_expected_tasks_and_counts(self):
+        self.summary.write_text(self.bench_report(BETA_HUMANEVAL))
+        manifest, skipped, *rows = self.read_trace(BETA_HUMANEVAL)
+        ids = manifest["task_ids"]
+        expected = self.root / "tasks.json"
+        expected.write_text(json.dumps({"humanevalplus": ids}))
+        glob = ("--trace-glob", BETA_HUMANEVAL)
+        tasks = ("--expected-tasks", str(expected))
+        counts = ("--expected-counts", "humanevalplus=3")
+        result = self.run_audit(*glob, *tasks, *counts)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        extra = "HumanEval/999"
+        manifest["task_ids"] = [extra, *ids[1:]]
+        self.write_trace(BETA_HUMANEVAL, [manifest, dict(skipped, task=extra), *rows])
+        error = self.assert_audit_failed(f"missing task IDs: {ids[0]}", *glob, *tasks)
+        self.assertIn(f"unexpected task IDs: {extra}", error)
+
+        manifest["task_ids"] = ids[1:]
+        self.write_trace(BETA_HUMANEVAL, [manifest, *rows])
+        self.summary.write_text(self.bench_report(BETA_HUMANEVAL))
+        result = self.run_audit(*glob)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_audit_failed("expected 3 distinct tasks, found 2", *glob, *counts)
+
+    def test_independent_coverage_detects_entire_missing_suite(self):
+        self.summary.write_text(self.bench_report(BETA_HUMANEVAL))
+        self.assert_audit_failed("missing expected suite bfcl", "--trace-glob", BETA_HUMANEVAL,
+                                 "--expected-counts", "humanevalplus=3,bfcl=6")
 
     def test_strict_pass_requires_functional_pass(self):
         rows = self.read_trace(ALPHA_RESUME)
@@ -222,7 +560,7 @@ class IndependentAuditTests(unittest.TestCase):
             with self.subTest(response=response):
                 rows[-2]["response"] = response
                 self.write_trace(BETA_HUMANEVAL, rows)
-                result = self.run_audit("--sample", "20")
+                result = self.run_audit("--sample", "20", "--force")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 metrics = self.summary_metrics(result.stdout, "synthetic-beta/humanevalplus")
                 self.assertEqual(metrics["prompt_tokens"], prompt_tokens)
@@ -237,7 +575,9 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_sample_per_suite_is_seeded_and_includes_excerpts_and_checkboxes(self):
         self.audit_md.write_text("old sample")
-        result = self.run_audit("--sample", "2", "--sample-seed", "17")
+        self.assert_audit_failed("AUDIT.md already exists", "--sample", "2")
+        self.assertEqual(self.audit_md.read_text(), "old sample")
+        result = self.run_audit("--sample", "2", "--sample-seed", "17", "--force")
         self.assertEqual(result.returncode, 0, result.stderr)
         original = self.audit_md.read_text()
         sections = original.split("\n## ")[1:]
@@ -250,13 +590,28 @@ class IndependentAuditTests(unittest.TestCase):
             self.assertIn("Response", section)
             self.assertIn("Verdict", section)
             self.assertIn(".jsonl:", section)
-        result = self.run_audit("--sample", "2", "--sample-seed", "17")
+        result = self.run_audit("--sample", "2", "--sample-seed", "17", "--force")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.audit_md.read_text(), original)
-        result = self.run_audit("--sample", "2", "--sample-seed", "18")
+        result = self.run_audit("--sample", "2", "--sample-seed", "18", "--force")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(self.sampled_identities(self.audit_md.read_text()),
                             self.sampled_identities(original))
+
+    def test_adding_an_earlier_suite_does_not_change_later_suite_sample(self):
+        summary = json.loads(self.summary.read_text())
+        all_suites = self.run_audit("--sample", "3", "--sample-seed", "17")
+        self.assertEqual(all_suites.returncode, 0, all_suites.stderr)
+        original = self.sampled_identities(self.audit_md.read_text().split("\n## humanevalplus\n")[1])
+        for model in summary["models"].values():
+            model["suites"] = {"humanevalplus": model["suites"]["humanevalplus"]}
+            del model["bfcl_common_60"]
+        summary["full_attempts"] = 6
+        self.write_summary(summary)
+        reduced = self.run_audit("--sample", "3", "--sample-seed", "17", "--force",
+                                 "--trace-glob", "*/full-humanevalplus*.jsonl")
+        self.assertEqual(reduced.returncode, 0, reduced.stderr)
+        self.assertEqual(self.sampled_identities(self.audit_md.read_text()), original)
 
     def test_sample_caps_at_available_cases_and_failed_audit_preserves_review(self):
         result = self.run_audit("--sample", "20")

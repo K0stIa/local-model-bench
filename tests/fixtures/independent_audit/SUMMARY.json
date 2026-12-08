@@ -74,7 +74,7 @@
           "truncated": 0,
           "transport_or_runner_errors": 1,
           "categories": {},
-          "median_response_wall_s": 0.2,
+          "median_response_wall_s": 0.15,
           "median_decode_tokens_s": 15,
           "resource_limit_exits": [
             {"task": "HumanEval/902", "returncode": 137, "wall_s": 60.05, "wall_timeout": false}

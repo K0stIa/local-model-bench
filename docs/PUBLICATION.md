@@ -13,6 +13,9 @@ New candidate model manifests are pending plans, not evidence of successful down
 **Any discrepancy blocks publication.** Resolve every aggregate, coverage,
 or manual verdict discrepancy before publishing.
 
+Acceptance for `public-20261107` is pending until the local raw traces are
+available for audit and review.
+
 1. Select the local JSONL files for the run. Include every resumed part and
    exclude smoke or abandoned runs. For the November 7 expanded comparison,
    use the retained traces in the same layout as the summary exporter:
@@ -20,6 +23,7 @@ or manual verdict discrepancy before publishing.
    ```sh
    python3 -B scripts/audit_independent.py \
      --input-root LOCAL_TRACE_ROOT --trace-glob '*/full-*.jsonl' \
+     --expected-counts humanevalplus=164,bfcl=100,assist-mini=32 \
      --summary results/public-20261107/SUMMARY.json --sample 20 --sample-seed 42
    ```
 
@@ -28,38 +32,54 @@ or manual verdict discrepancy before publishing.
    error counts for every model and suite. It compares BFCL and assist-mini
    categories and other score and timing metrics present in the summary. If
    the summary includes per-file provenance, it compares the trace SHA-256
-   hashes and attempt counts. Check the counts and rounded timings in
-   `REPORT.md` against the audited JSON.
+   hashes and attempt counts. Manually compare the counts and rounded timings
+   in `REPORT.md` against the audited JSON.
 3. Open `results/<run>/AUDIT.md`. For each sampled attempt, open the full
    request, response, and verdict at the indicated JSONL line. Check the
    request against the intended task, then judge the response against the
    suite rubric. Confirm the functional and strict verdicts, including the
    handling of truncation or errors. Check the box only if the verdict agrees.
-   Record discrepancies and the reviewer's name and date in the file.
-4. Keep `AUDIT.md` with the local review records. Git ignores this file under
-   `results/<run>/` because it contains raw excerpts. Generating a new sample
-   replaces the previous file and its review notes.
+   Record discrepancies in `AUDIT.md`.
+4. Keep `AUDIT.md` local. Git ignores it under `results/<run>/` because it
+   contains raw excerpts. Use `--force` to replace an existing sample and its
+   review notes. The reviewer records sign-off in the publication notes with
+   their name, review date, and counts of matching and discrepant verdicts.
 
-The auditor reads manifests for expected task IDs, repeats, and seeds. It
-checks complete coverage and unique attempts within each model and suite,
-including across resumed files. It also checks that strict passes are
-functional passes and that length-truncated responses fail. The default glob
+The auditor checks complete coverage and unique attempts against the original
+manifest for each model and suite. Each resumed manifest must use the same
+seed and profile and list only tasks from the original manifest. Use
+`--expected-tasks FILE` with a JSON mapping of suite names to task ID lists
+or `--expected-counts suite=N,...` with distinct task counts to check coverage
+against independent expectations. Each model must have exactly the suites
+listed by those options. The auditor also checks that strict passes are
+functional passes, responses with `finish_reason=length` fail, and
+`score.status == "pass"` agrees with the functional verdict. The default glob
 is `**/*.jsonl`. For a single model and suite, you can also pass the JSON
 output of `python3 -B -m bench report` as `--summary`.
 
-The command prints total recorded attempt seconds (`wall_s`), token usage,
-and llama.cpp `prompt_ms` and `predicted_ms` per model and suite. It sums the
-records that have each field and compares sums published in the summary.
+The auditor uses recorded `score.status` values and derives missing statuses
+from the verdict, finish reason, and execution evidence. It checks status
+counts, both pass@1 rates, and the denominator that excludes infrastructure
+errors and CPU and wall timeouts. It checks `length_finishes` separately from
+the `truncated` status count. Legacy summaries use `truncated` for the raw
+length count.
+
+The command prints sums of recorded `wall_s` and available token, prefill,
+and decode measurements per model and suite. It uses the recorded task
+accounts for token, prefill, and decode measurements and falls back to
+response data for legacy traces. For nested `tokens` and `time` metrics,
+totals and medians are `null` when any attempt lacks the measurement.
+Response medians exclude error rows.
 
 Sampling is without replacement across all models within each suite. It
 selects every available attempt when a suite is smaller than the requested
-sample. The same traces and sampling seed reproduce the selection.
+sample. The same traces and sampling seed reproduce the selection for a suite
+when other suites are added or removed.
 Omitting `--sample` runs the automated audit alone. The script checks the
 aggregates and recorded verdicts. Humans verify the sampled verdicts against
 the rubric. Independent grading is tracked in [WOR-52](https://linear.app/pet-work/issue/WOR-52).
 
-The published November 7 snapshot contains 1,776 attempts in its aggregate.
-The raw traces required to verify those counts remain local.
+The November 7 snapshot reports 1,776 attempts.
 
 ## English-only revision
 
