@@ -41,7 +41,7 @@ Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/rea
 
 ## Fair comparisons
 
-Record GGUF URL/revision/hash/quantization, runtime version, backend, context, GPU offload, KV types, sampling, max_tokens and reasoning mode. Copy only an allowlist of parameters, never entire private configuration. Local JSONL output contains exact requests/responses, profile, IDs, seed, timing, commit/dirty flag and harness source SHA256. `--runtime-manifest sanitized.json` embeds a separate manifest and its SHA256; runtime provenance is null without it. Keep an additional `runtime-manifest.json` beside each run. Audit results before any publication.
+Use `--require-full-manifest` to require complete provenance before the runner contacts the server. Existing commands still accept partial or absent `--runtime-manifest` files and warn on stderr. The runner records dataset hashes, request settings, and a sampling seed for each planned attempt. See the [run manifest guide](docs/RUN_MANIFEST.md) for the operator-side hash builder, required settings, and schema.
 
 Do not force an always-thinking model into unsupported non-thinking mode. Profiles are explicit JSON files. LFM needs a larger max_tokens budget and native reasoning. `profiles/nonthinking.json` is only for models supporting enable_thinking; `reasoning-low.json` is for compatible endpoints. Native-default imposes no model-specific flags.
 
