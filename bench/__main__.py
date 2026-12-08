@@ -134,8 +134,8 @@ def _parse_args(argv=None):
                          help='Two or more result files from the same suite')
     compare.add_argument('--json', action='store_true', help='Print comparisons as JSON')
     compare.add_argument('--primary-seed', type=int, default=None,
-                         help='Sampling seed whose rows are marked CLAIM (default: the first run\'s '
-                              'first manifest seed, else 42)')
+                         help='Sampling seed whose rows are marked CLAIM (default: the manifests\' common '
+                              'first seed, else 42, else the smallest seed)')
     args = parser.parse_args(argv)
     args.error = parser.error
     return args

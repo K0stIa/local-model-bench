@@ -249,10 +249,15 @@ def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
 
 
 def default_primary_seed(runs: list[Run]) -> int | None:
-    """The first manifest sampling seed of the first run, else 42 if present, else the smallest."""
+    """The manifests' common first sampling seed, else 42 if present, else the smallest seed.
+
+    Independent of the order of the files: when the manifests disagree about the first seed the
+    default falls back to 42 / the smallest seed (and `comparability_warnings` says so).
+    """
     seeds = set().union(*(run.seeds for run in runs))
-    if runs[0].first_seed in seeds:
-        return runs[0].first_seed
+    firsts = {run.first_seed for run in runs if run.first_seed is not None}
+    if len(firsts) == 1 and firsts <= seeds:
+        return firsts.pop()
     return DEFAULT_SAMPLING_SEED if DEFAULT_SAMPLING_SEED in seeds else min(seeds, default=None)
 
 
@@ -306,6 +311,9 @@ def compare_runs(runs: list[Run], primary_seed: int | None = None) -> list[Compa
 def comparability_warnings(runs: list[Run]) -> list[str]:
     """Describe differences that make a pairing suspect (different tasks or protocols)."""
     warnings = []
+    if len({run.first_seed for run in runs if run.first_seed is not None}) > 1:
+        warnings.append('manifests list different first sampling seeds; the default claim seed is '
+                        f'{default_primary_seed(runs)} (pass --primary-seed to choose)')
     for run in runs:
         if run.unrecorded:
             warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '

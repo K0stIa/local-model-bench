@@ -28,6 +28,21 @@ class ExactTests(unittest.TestCase):
                 self.assertEqual(mcnemar(b, c), expected)
                 self.assertEqual(mcnemar(c, b), expected)
 
+    def test_matches_statsmodels_exact_mcnemar_fixture(self):
+        from bench.stats import mcnemar
+
+        # Generated with statsmodels 0.15.0 mcnemar(table, exact=True) and checked equal to
+        # scipy 1.18.1 binomtest(min(b, c), b + c, 0.5); these are library output, not our formula.
+        for b, c, expected in (
+            (0, 0, 1.0), (0, 1, 1.0), (1, 0, 1.0), (3, 14, 0.012725830078125), (5, 5, 1.0),
+            (0, 12, 0.00048828125), (2, 9, 0.0654296875), (10, 25, 0.016673847800120715),
+            (17, 30, 0.07894069368148846), (40, 41, 1.0), (100, 160, 0.00023894190306813953),
+            (0, 40, 1.8189894035458565e-12), (7, 8, 1.0),
+        ):
+            with self.subTest(b=b, c=c):
+                self.assertAlmostEqual(mcnemar(b, c), expected, delta=max(1e-15, expected * 1e-9))
+                self.assertEqual(mcnemar(b, c), mcnemar(c, b))
+
     @unittest.skipUnless(importlib.util.find_spec('scipy'), 'scipy is not installed')
     def test_matches_scipy_binomtest_on_a_grid_when_scipy_is_available(self):
         from scipy.stats import binomtest
@@ -362,6 +377,18 @@ class CompareTests(unittest.TestCase):
                                str(a), str(b)], capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 2)
         self.assertIn('not a sampling seed', proc.stderr)
+
+    def test_default_claim_seed_does_not_depend_on_file_order(self):
+        rows = [result(str(i), 'pass', seed) for seed in (1, 2) for i in range(8)]
+        a = self.write_run('A', [{'type': 'manifest', 'sampling_seeds': [2, 1], 'suite': 's'}, *rows])
+        b = self.write_run('B', [{'type': 'manifest', 'sampling_seeds': [1, 2], 'suite': 's'}, *rows])
+        for first, second in ((a, b), (b, a)):
+            proc = self.compare(first, second)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            roles = {(r['analysis'], r['sampling_seed']): r['role'] for r in json.loads(proc.stdout)}
+            self.assertEqual(roles['seed', 1], 'claim')  # no common first seed: 42 absent, smallest wins
+            self.assertEqual(roles['seed', 2], 'sensitivity')
+            self.assertIn('different first sampling seeds', proc.stderr)
 
     def test_unevaluable_pairs_are_flagged_in_json_and_crashed_runs_warn(self):
         manifest = {'type': 'manifest', 'task_ids': ['x', 'y', 'z'], 'suite': 's', 'repeat': 1,

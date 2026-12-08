@@ -185,8 +185,8 @@ rates; only the `mean` row averages raw pass fractions.
 
 Every pair gets one row per seed plus the majority row, and Holm corrects only
 across pairs. To stop anyone picking the seed that came out significant,
-`--primary-seed N` (default: the first run's first manifest sampling seed,
-else 42) marks that seed's rows `CLAIM` (`role: "claim"` in JSON); all other
+`--primary-seed N` (default: the first sampling seed all manifests agree on,
+else 42, else the smallest seed; independent of file order) marks that seed's rows `CLAIM` (`role: "claim"` in JSON); all other
 rows are `sensitivity`. Only the claim rows support the protocol's claim.
 
 Two files with no sampling seed in common cannot be paired and are an error.
