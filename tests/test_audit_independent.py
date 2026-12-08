@@ -134,6 +134,17 @@ class IndependentAuditTests(unittest.TestCase):
     def write_summary(self, summary):
         self.summary.write_text(json.dumps(summary))
 
+    def write_two_seed_trace(self, *seed_pairs):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        manifest.update(task_ids=[row["task"]], sampling_seeds=[7, 8])
+        rows = [
+            dict(row, sampling_seed=planned, request=dict(row["request"], seed=recorded))
+            for planned, recorded in seed_pairs
+        ]
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, *rows])
+        self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+        return row["task"]
+
     def bench_report(self, name):
         return subprocess.run(
             [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name)],
@@ -685,6 +696,144 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_trace("duplicate.jsonl", self.read_trace(ALPHA_RESUME))
         self.assert_audit_failed("duplicate attempt")
 
+    def test_duplicate_request_seed_with_distinct_sampling_seeds_fails(self):
+        task = self.write_two_seed_trace((7, 7), (8, 7))
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:3: task={task} repeat=0 request.seed=7, planned seed=8",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
+    def test_distinct_request_seeds_that_do_not_match_the_plan_fail(self):
+        task = self.write_two_seed_trace((7, 7), (8, 9))
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:3: task={task} repeat=0 request.seed=9, planned seed=8",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
+    def test_request_seed_must_equal_the_row_sampling_seed(self):
+        task = self.write_two_seed_trace((8, 7), (7, 8))
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:2: task={task} repeat=0 request.seed=7, planned seed=8",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
+    def test_valid_two_seed_run_passes(self):
+        self.write_two_seed_trace((7, 7), (8, 8))
+        result = self.run_audit("--trace-glob", ALPHA_HUMANEVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Audit passed for 2 attempts", result.stdout)
+
+    def test_matching_request_and_row_seeds_outside_manifest_fail(self):
+        task = self.write_two_seed_trace((7, 7), (9, 9))
+        error = self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:3: task={task} repeat=0 request.seed=9, sampling_seed=9",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+        self.assertIn("sampling_seeds=[7, 8]", error)
+
+    def test_multiple_sampling_seeds_require_a_row_sampling_seed(self):
+        task = self.write_two_seed_trace((7, 7), (8, 8))
+        rows = self.read_trace(ALPHA_HUMANEVAL)
+        del rows[2]["sampling_seed"]
+        self.write_trace(ALPHA_HUMANEVAL, rows)
+        error = self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:3: task={task} repeat=0 request.seed=8, sampling_seed=<missing>",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+        self.assertIn("sampling_seeds=[7, 8]", error)
+
+    def test_single_sampling_seed_is_used_when_the_row_omits_it(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        manifest.update(task_ids=[row["task"]], sampling_seeds=[7])
+        row["request"]["seed"] = 7
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+        self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+        result = self.run_audit("--trace-glob", ALPHA_HUMANEVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        row["request"]["seed"] = 42
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:2: task={row['task']} repeat=0 request.seed=42, planned seed=7",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
+    def test_request_seed_must_be_a_json_integer(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        manifest.update(task_ids=[row["task"]], sampling_seeds=[1])
+        for request, recorded in (
+            ({}, "<missing>"),
+            ({"seed": None}, "None"),
+            ({"seed": True}, "True"),
+            ({"seed": 1.0}, "1.0"),
+            ({"seed": "1"}, "'1'"),
+        ):
+            with self.subTest(request=request):
+                self.write_trace(ALPHA_HUMANEVAL, [manifest, dict(row, request=request)])
+                self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+                self.assert_audit_failed(
+                    f"{ALPHA_HUMANEVAL}:2: task={row['task']} repeat=0 "
+                    f"request.seed={recorded}, planned seed=1",
+                    "--trace-glob", ALPHA_HUMANEVAL,
+                )
+
+    def test_legacy_request_seed_must_match_the_fallback(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        del manifest["sampling_seeds"]
+        manifest["task_ids"] = [row["task"]]
+        # The legacy client sent `{"seed": 42, **profile}`, whatever the manifest `seed`.
+        for profile, planned, wrong, selection_seed in (
+            ({"seed": 0}, 0, 42, 42), ({}, 42, 7, 42), ({}, 42, 7, 7), ({"seed": 0}, 0, 7, 7),
+        ):
+            with self.subTest(profile=profile, manifest_seed=selection_seed):
+                manifest["profile"] = profile
+                manifest["seed"] = selection_seed
+                row["request"]["seed"] = planned
+                self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+                self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+                result = self.run_audit("--trace-glob", ALPHA_HUMANEVAL)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                row["request"]["seed"] = wrong
+                self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+                self.assert_audit_failed(
+                    f"{ALPHA_HUMANEVAL}:2: task={row['task']} repeat=0 "
+                    f"request.seed={wrong}, planned seed={planned}",
+                    "--trace-glob", ALPHA_HUMANEVAL,
+                )
+
+    def test_legacy_request_without_seed_fails(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        del manifest["sampling_seeds"]
+        manifest["task_ids"] = [row["task"]]
+        del row["request"]["seed"]
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+        self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:2: task={row['task']} repeat=0 request.seed=<missing>, planned seed=42",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
+    def test_transport_error_request_seed_is_checked(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        manifest.update(task_ids=[row["task"]], sampling_seeds=[7])
+        row = {
+            "type": "result", "model": row["model"], "task": row["task"], "repeat": 0,
+            "sampling_seed": 7, "request": {"seed": 7}, "error": "Synthetic transport failure",
+            "wall_s": 0.1,
+        }
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+        self.summary.write_text(self.bench_report(ALPHA_HUMANEVAL))
+        result = self.run_audit("--trace-glob", ALPHA_HUMANEVAL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        row["request"]["seed"] = 8
+        self.write_trace(ALPHA_HUMANEVAL, [manifest, row])
+        self.assert_audit_failed(
+            f"{ALPHA_HUMANEVAL}:2: task={row['task']} repeat=0 request.seed=8, planned seed=7",
+            "--trace-glob", ALPHA_HUMANEVAL,
+        )
+
     def test_missing_repeat_fails_coverage(self):
         manifest, row, _ = self.read_trace(ALPHA_HUMANEVAL)
         manifest.update(task_ids=[row["task"]], repeat=2)
@@ -775,12 +924,15 @@ class IndependentAuditTests(unittest.TestCase):
         self.assert_audit_failed("finish_reason disagrees with the response")
 
     def test_scored_result_requires_the_request_and_response_used_for_review(self):
-        for field in ("request", "response"):
+        for field, expected in (
+            ("request", "request.seed=<missing>, planned seed=42"),
+            ("response", "scored result is missing its response"),
+        ):
             with self.subTest(field=field):
                 rows = [json.loads(line) for line in (FIXTURE / "raw" / ALPHA_RESUME).read_text().splitlines()]
                 del rows[1][field]
                 self.write_trace(ALPHA_RESUME, rows)
-                self.assert_audit_failed(f"scored result is missing its {field}")
+                self.assert_audit_failed(expected)
 
     def test_runner_error_can_preserve_a_malformed_server_response(self):
         rows = self.read_trace(BETA_HUMANEVAL)
@@ -878,7 +1030,8 @@ class IndependentAuditTests(unittest.TestCase):
         choices[0]["message"].update(content="Synthetic answer marker", tool_calls=[{"id": "synthetic_call"}])
         row["request"]["messages"][-1]["content"] = "Long prompt " * 300
         row["response"] = {"echoed_prompt": "Long echo " * 300, "choices": choices}
-        self.write_trace("sample.jsonl", [manifest, dict(row, sampling_seed=7), dict(row, sampling_seed=8)])
+        rows = [dict(row, sampling_seed=seed, request=dict(row["request"], seed=seed)) for seed in (7, 8)]
+        self.write_trace("sample.jsonl", [manifest, *rows])
         self.summary.write_text(self.bench_report("sample.jsonl"))
         result = self.run_audit("--trace-glob", "sample.jsonl", "--sample", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -966,10 +1119,11 @@ class IndependentAuditTests(unittest.TestCase):
         return summary
 
     def add_legacy_resource_exit(self, summary):
-        """Give one failed attempt exit 137 and publish it without a status, as in public-20261107."""
+        """Use a legacy resume manifest and publish exit 137 without a status."""
         trace = self.raw / ALPHA_RESUME
         old_digest = sha256(trace.read_bytes()).hexdigest()
         rows = self.read_trace(ALPHA_RESUME)
+        del rows[0]["sampling_seeds"]
         failed = next(row for row in rows if row.get("type") == "result" and not row["score"]["functional_pass"])
         failed["score"]["execution"] = {"returncode": 137, "wall_s": 61.5, "timeout": False}
         self.write_trace(ALPHA_RESUME, rows)
