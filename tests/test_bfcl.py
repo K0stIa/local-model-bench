@@ -186,6 +186,41 @@ class BFCLTests(unittest.TestCase):
         self.assertFalse(bfcl.grade(task, native_message([('f', {})]))['official_ast_pass'])
         self.assertFalse(bfcl.grade(task, {'tool_calls': 'bad'})['official_ast_pass'])
 
+    def test_irrelevance_decode_rule_empty_string_passes_and_empty_object_is_a_call(self):
+        task = fixture_task([], {}, [], 'irrelevance')
+        for arguments, passes in (('', True), ('{}', False), ('   ', True), ('null', False)):
+            with self.subTest(arguments=arguments):
+                message = native_message([('f', {})])
+                message['tool_calls'][0]['function']['arguments'] = arguments
+                score = bfcl.grade(task, message)
+                self.assertEqual(score['official_ast_pass'], passes, score)
+                if passes:
+                    self.assertEqual(score['official_ast_note'], 'undecodable_arguments_counted_as_no_call')
+                else:
+                    self.assertNotIn('official_ast_note', score)
+        for arguments in (None, 5, {}):  # not strings: stricter than upstream, a format error
+            message = native_message([('f', {})])
+            message['tool_calls'][0]['function']['arguments'] = arguments
+            self.assertEqual(bfcl.grade(task, message)['status'], 'format_error')
+
+    def test_any_nested_tuple_and_unknown_schema_types(self):
+        task = fixture_task([{'f': {'x': ['abc']}}], {'x': {'type': 'any'}}, ['x'])
+        task['name_mapping'] = {'f': 'f'}
+        self.assertTrue(bfcl.grade(task, native_message([('f', {'x': 'abc'})]))['official_ast_pass'])
+        score = bfcl.grade(task, native_message([('f', {'x': 1})]))
+        self.assertEqual(score['official_ast_error']['type'], 'type_error:simple')
+        nested = fixture_task([{'f': {'x': [[['a', 'b'], ['c']]]}}], {'x': {
+            'type': 'array', 'items': {'type': 'tuple', 'items': {'type': 'string'}}}}, ['x'])
+        nested['name_mapping'] = {'f': 'f'}
+        self.assertTrue(bfcl.grade(nested, native_message([('f', {'x': [['a', 'b'], ['c']]})]))['official_ast_pass'])
+        score = bfcl.grade(nested, native_message([('f', {'x': [['a', 'b'], [1]]})]))
+        self.assertEqual(score['official_ast_error']['type'], 'value_error:list/tuple')
+        weird = fixture_task([{'f': {'x': [1]}}], {'x': {'type': 'weird'}}, ['x'])
+        weird['name_mapping'] = {'f': 'f'}
+        score = bfcl.grade(weird, native_message([('f', {'x': 1})]))
+        self.assertEqual(score['status'], 'unknown')
+        self.assertEqual(score['official_ast_error']['type'], 'checker_exception')
+
     def test_irrelevance_follows_upstream_decode_rule(self):
         # Upstream decodes native tool-call arguments with json.loads; when that raises,
         # its relevance runner counts the response as containing no call.

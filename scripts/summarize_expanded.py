@@ -66,9 +66,9 @@ def audit(root):
                 protocol = manifest['protocol']
                 if suite == 'bfcl' and sources:
                     expected_protocol = sources[0]['protocol']
-                    assert protocol == expected_protocol, (
-                        f'{name}: mixed BFCL protocols in {path.name}: {expected_protocol!r} and {protocol!r}'
-                    )
+                    if protocol != expected_protocol:
+                        raise AssertionError(
+                            f'{name}: mixed BFCL protocols in {path.name}: {expected_protocol!r} and {protocol!r}')
                 runtime, profile = manifest['runtime_manifest'], manifest['profile']
                 expected_profile = ({'temperature': 0, 'seed': 42, 'max_tokens': 4096, 'reasoning_effort': 'low'}
                                     if name == 'gptoss20' else {'temperature': 0, 'seed': 42, 'max_tokens': 2048, 'chat_template_kwargs': {'enable_thinking': False}})
@@ -141,7 +141,7 @@ def audit(root):
         # Adapted and official-AST BFCL verdicts are not comparable side by side.
         raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
-            'protocol': 'local public benchmark subsets and synthetic tasks (no official leaderboard scores)',
+            'protocol': 'adapted public/synthetic; not official leaderboard scores',
             'raw_traces_published': False, 'models': models}
 
 def main():

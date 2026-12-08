@@ -61,7 +61,16 @@ with string or null content and either valid calls or nonempty response text.
 An empty response can satisfy functional irrelevance. As in upstream's
 relevance runner, irrelevance also passes when a tool call's arguments are not
 valid JSON, because upstream's decoder then finds no call. Duplicate keys and
-`NaN` still count as a call, as they decode with plain `json.loads`. A non-null
+`NaN` still count as a call, as they decode with plain `json.loads`. Such a pass
+carries `official_ast_note: "undecodable_arguments_counted_as_no_call"`, and the
+regrade report repeats the note. The rule covers string arguments that are not
+valid JSON (including `""`; `"{}"` is a call with no arguments). This port is
+stricter than upstream in two cases: arguments that are not strings and arguments
+over 1 MiB are `format_error`, not "no call". Because
+`functional_pass` for BFCL now comes from the official AST checker, BFCL results
+under `bfcl-native-tool-calls-ast-v2` are not comparable to earlier adapted-protocol
+results; `scripts/summarize_expanded.py` refuses to combine models with different
+BFCL protocols in one summary. A non-null
 legacy `function_call` fails both checks. If the legacy adapted grader raises,
 `adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
 attempts `truncated` and clears `functional_pass` and `strict_pass`. The two

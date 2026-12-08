@@ -102,7 +102,7 @@ class CoverageTests(unittest.TestCase):
                 report = module.audit(root)
                 for name in models:
                     self.assertEqual(report['models'][name]['bfcl_protocol'], legacy_protocol)
-                self.assertNotIn('adapted', report['protocol'])
+                self.assertEqual(report['protocol'], 'adapted public/synthetic; not official leaderboard scores')
 
                 mixed_header = dict(header, protocol=bfcl.PROTOCOL)
                 resumed_path.write_text('\n'.join(map(json.dumps, [mixed_header, *remaining])) + '\n')

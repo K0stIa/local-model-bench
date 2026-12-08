@@ -5,7 +5,7 @@
   ],
   "pending_models": [],
   "full_attempts": 24,
-  "protocol": "local public benchmark subsets and synthetic tasks (no official leaderboard scores)",
+  "protocol": "adapted public/synthetic; not official leaderboard scores",
   "raw_traces_published": false,
   "models": {
     "synthetic-alpha": {

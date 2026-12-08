@@ -116,6 +116,9 @@ def _all_match(calls, expected):
     return all(visit(i, set()) for i in range(len(calls)))
 
 
+UNDECODABLE_NOTE = 'undecodable_arguments_counted_as_no_call'
+
+
 def _has_undecodable_arguments(raw_calls):
     """True when plain json.loads, as upstream uses, fails on some call's arguments.
 
@@ -152,7 +155,7 @@ def grade(task, message):
             # check. When one raises, its relevance runner sees no function call,
             # which passes irrelevance regardless of the other calls.
             return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
-                        official_ast_error=None)
+                        official_ast_error=None, official_ast_note=UNDECODABLE_NOTE)
         calls = []
         for call in raw_calls:
             if call.get('type') != 'function':
