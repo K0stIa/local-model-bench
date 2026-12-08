@@ -56,3 +56,30 @@ def build_body(model,task,profile):
 def complete(endpoint,body,timeout):
     request=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
     with OPENER.open(request,timeout=timeout) as r:return json.load(r)
+
+def count_tokens(endpoint, text, timeout):
+    """Return a token count from the local server's /tokenize endpoint.
+
+    This is a tokenizer estimate of the given text. Callers must keep it out
+    of the usage fields.
+    """
+    if not isinstance(text, str):
+        raise ValueError('tokenize text must be a string')
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError('timeout must be positive')
+    root = endpoint.removesuffix('/v1')
+    payload = {'content': text, 'add_special': False}
+    request = urllib.request.Request(
+        root + '/tokenize',
+        data=json.dumps(payload).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with OPENER.open(request, timeout=timeout) as response:
+        body = json.load(response)
+    if isinstance(body, list):
+        tokens = body
+    elif isinstance(body, dict) and isinstance(body.get('tokens'), list):
+        tokens = body['tokens']
+    else:
+        raise RuntimeError('Unknown tokenize response')
+    return len(tokens)

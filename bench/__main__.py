@@ -1,88 +1,190 @@
-import argparse,datetime,json,pathlib,platform,sys,time
-from .client import validate_endpoint,ensure_idle,build_body,complete,generation_settings
-from .core import select_tasks
-from .suites import load_suite,grade
-from .metadata import source_digest,git_state
-from .manifest import SCHEMA,dataset_digests,load_runtime_manifest,runtime_errors,schema_errors
+"""Local-only model benchmark. Generated code runs in bubblewrap."""
+import argparse
+import datetime
+import json
+import pathlib
+import platform
+import sys
+import time
 
-def main():
-    p=argparse.ArgumentParser(description='Local-only model benchmark; generated code runs in bubblewrap')
-    sub=p.add_subparsers(dest='command',required=True)
-    run=sub.add_parser('run');run.add_argument('--endpoint',required=True);run.add_argument('--model',required=True)
-    run.add_argument('--suite',choices=['custom','humaneval','humanevalplus','bfcl','assist-mini'],default='custom');run.add_argument('--limit',type=int,default=20)
-    run.add_argument('--seed',type=int,default=42);run.add_argument('--repeat',type=int,default=1)
-    run.add_argument('--profile',type=pathlib.Path,required=True);run.add_argument('--output',type=pathlib.Path,required=True)
-    run.add_argument('--timeout',type=float,default=120);run.add_argument('--budget',type=float,default=1200)
-    run.add_argument('--task',action='append',help='Exact task id, repeat to choose multiple')
-    run.add_argument('--runtime-manifest',type=pathlib.Path,help='Sanitized JSON manifest: GGUF hash/revision, runtime and server flags')
+from .client import build_body, complete, count_tokens, ensure_idle, generation_settings, validate_endpoint
+from .core import select_tasks
+from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
+from .metadata import git_state, source_digest
+from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .suites import grade, load_suite
+
+SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
+
+
+def _report(path):
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    scores = [row for row in rows if row.get('type') == 'result']
+    efficiency = suite_efficiency(scores)
+    payload = {
+        'attempted': len(scores),
+        'functional': sum(bool(row.get('score', {}).get('functional_pass')) for row in scores),
+        'strict': sum(bool(row.get('score', {}).get('strict_pass')) for row in scores),
+        'errors': sum('error' in row for row in scores),
+        'truncated': sum(row.get('finish_reason') == 'length' for row in scores),
+        'wall_seconds': sum(row['wall_s'] for row in scores),
+        'tokens': efficiency['tokens'],
+        'time': efficiency['time'],
+    }
+    print(json.dumps(payload, indent=2))
+
+
+def _parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Local-only model benchmark; generated code runs in bubblewrap')
+    sub = parser.add_subparsers(dest='command', required=True)
+    run = sub.add_parser('run')
+    run.add_argument('--endpoint', required=True)
+    run.add_argument('--model', required=True)
+    run.add_argument('--suite', choices=SUITES, default='custom')
+    run.add_argument('--limit', type=int, default=20)
+    run.add_argument('--seed', type=int, default=42)
+    run.add_argument('--repeat', type=int, default=1)
+    run.add_argument('--profile', type=pathlib.Path, required=True)
+    run.add_argument('--output', type=pathlib.Path, required=True)
+    run.add_argument('--timeout', type=float, default=120)
+    run.add_argument('--budget', type=float, default=1200)
+    run.add_argument('--task', action='append', help='Exact task id, repeat to choose multiple')
+    run.add_argument('--runtime-manifest', type=pathlib.Path, help='Sanitized JSON manifest: GGUF hash/revision, runtime and server flags')
     run.add_argument('--require-full-manifest', action='store_true',
                      help='Reject incomplete run provenance before contacting the endpoint')
-    run.add_argument('--dry-run',action='store_true')
-    ls=sub.add_parser('list');ls.add_argument('--suite',choices=['custom','humaneval','humanevalplus','bfcl','assist-mini'],default='custom')
-    report=sub.add_parser('report');report.add_argument('path',type=pathlib.Path)
-    args=p.parse_args()
-    if args.command=='report':
-        rows=[json.loads(x) for x in args.path.read_text().splitlines()]
-        scores=[r for r in rows if r.get('type')=='result']
-        print(json.dumps({'attempted':len(scores),'functional':sum(r.get('score',{}).get('functional_pass',False) for r in scores),'strict':sum(r.get('score',{}).get('strict_pass',False) for r in scores),'errors':sum('error' in r for r in scores),'truncated':sum(r.get('finish_reason')=='length' for r in scores),'wall_seconds':sum(r['wall_s'] for r in scores)},indent=2));return
-    tasks=load_suite(args.suite)
-    if args.command=='list':
-        for t in tasks:print(t['id'],t['kind'])
+    run.add_argument('--dry-run', action='store_true')
+    run.add_argument(
+        '--estimate-tokens',
+        action='store_true',
+        help='When usage is missing, store a labeled /tokenize estimate. It is not counted as usage.',
+    )
+    listing = sub.add_parser('list')
+    listing.add_argument('--suite', choices=SUITES, default='custom')
+    report = sub.add_parser('report')
+    report.add_argument('path', type=pathlib.Path)
+    args = parser.parse_args(argv)
+    args.error = parser.error
+    return args
+
+
+def _preflight(tasks):
+    """Probe the sandbox and return the interpreter/NumPy versions it reports."""
+    # Import at call time so the sandbox probe can patch bench.sandbox.execute,
+    # and so list/report do not load the execution helper.
+    if not any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks):
+        return {}
+    from .sandbox import execute
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
+    probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if uses_numpy else 'assert True'
+    probe += '\nimport platform\nprint("sandbox_python", platform.python_version())'
+    if uses_numpy:
+        probe += '\nprint("numpy", np.__version__)'
+    check = execute(probe)
+    if not check['passed']:
+        raise RuntimeError('Sandbox preflight failed: ' + check.get('stderr', ''))
+    return dict(line.split(' ', 1) for line in check.get('stdout', '').splitlines()
+                if line.startswith(('sandbox_python ', 'numpy ')))
+
+
+def _estimate(endpoint, timeout, messages, assistant_message):
+    def tokenize(text):
+        return count_tokens(endpoint, text, timeout)
+
+    try:
+        return build_token_estimate(tokenize, messages, assistant_message)
+    except Exception as exc:
+        return {
+            'source': 'tokenize',
+            'label': ESTIMATE_LABEL,
+            'error': str(exc),
+            'prompt_tokens': None,
+            'completion_tokens': None,
+            'reasoning_tokens': None,
+            'total_tokens': None,
+        }
+
+
+def _record_failure(record, started):
+    if 'wall_s' in record:
         return
+    account = task_account([turn_account(None, time.monotonic() - started)])
+    record['wall_s'] = account['time']['wall_s']
+    record['tokens'] = account['tokens']
+    record['time'] = account['time']
+    record['request_accounts'] = account['requests_detail']
+
+
+def _run(args):
+    tasks = load_suite(args.suite)
     if args.task:
-        wanted=set(args.task);known={t['id'] for t in tasks}
-        if wanted-known:raise ValueError('Unknown task ids: '+str(wanted-known))
-        tasks=[t for t in tasks if t['id'] in wanted]
-    tasks=select_tasks(tasks,args.limit,args.seed)
-    if args.repeat<1 or args.timeout<=0 or args.budget<=0:raise ValueError('repeat/timeout/budget must be positive')
-    endpoint=validate_endpoint(args.endpoint);profile=json.loads(args.profile.read_text())
-    for task in tasks:build_body(args.model,task,profile)
+        wanted = set(args.task)
+        known = {task['id'] for task in tasks}
+        missing = wanted - known
+        if missing:
+            raise ValueError('Unknown task ids: ' + str(missing))
+        tasks = [task for task in tasks if task['id'] in wanted]
+    tasks = select_tasks(tasks, args.limit, args.seed)
+    if args.repeat < 1 or args.timeout <= 0 or args.budget <= 0:
+        raise ValueError('repeat/timeout/budget must be positive')
+    endpoint = validate_endpoint(args.endpoint)
+    profile = json.loads(args.profile.read_text())
+    for task in tasks:
+        build_body(args.model, task, profile)
+    runtime = runtime_sha256 = None
     if not args.dry_run or args.require_full_manifest:
         try:
             runtime, runtime_sha256 = load_runtime_manifest(args.runtime_manifest)
         except (OSError, ValueError) as error:
-            p.error(f'cannot read --runtime-manifest: {error}')
+            args.error(f'cannot read --runtime-manifest: {error}')
         if args.require_full_manifest:
             if args.runtime_manifest is None:
-                p.error('incomplete run manifest: --require-full-manifest needs --runtime-manifest')
+                args.error('incomplete run manifest: --require-full-manifest needs --runtime-manifest')
             errors = runtime_errors(runtime)
             if errors:
-                p.error('incomplete run manifest in --runtime-manifest: ' + ', '.join(errors))
+                args.error('incomplete run manifest in --runtime-manifest: ' + ', '.join(errors))
     if args.dry_run:
-        print(json.dumps({'model':args.model,'tasks':[t['id'] for t in tasks],'repeat':args.repeat,'profile':profile,'endpoint':endpoint},indent=2));return
-
-    uses_sandbox = any(t['kind'] in ('code', 'humaneval', 'humanevalplus') for t in tasks)
-    uses_numpy = any(t['kind'] == 'humanevalplus' for t in tasks)
-    versions = {}
+        print(json.dumps({
+            'model': args.model,
+            'tasks': [task['id'] for task in tasks],
+            'repeat': args.repeat,
+            'profile': profile,
+            'endpoint': endpoint,
+        }, indent=2))
+        return
     # Fail closed before spending inference time on an unusable execution backend.
-    if uses_sandbox:
-        from .sandbox import execute
-        probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if uses_numpy else 'assert True'
-        probe += '\nimport platform\nprint("sandbox_python", platform.python_version())'
-        if uses_numpy:
-            probe += '\nprint("numpy", np.__version__)'
-        check=execute(probe)
-        if not check['passed']:raise RuntimeError('Sandbox preflight failed: '+check.get('stderr',''))
-        versions = dict(line.split(' ', 1) for line in check.get('stdout', '').splitlines()
-                        if line.startswith(('sandbox_python ', 'numpy ')))
-
+    versions = _preflight(tasks)
+    uses_sandbox = any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks)
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
     root = pathlib.Path(__file__).resolve().parent.parent
-    task_ids = [t['id'] for t in tasks]
+    task_ids = [task['id'] for task in tasks]
     generation = generation_settings(profile)
+    protocol = tasks[0].get('protocol', args.suite + '-chat-v1') if tasks else args.suite + '-chat-v1'
     manifest = {
-        'type': 'manifest', 'manifest_version': 1,
+        'type': 'manifest',
+        'manifest_version': 1,
         'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        'model': args.model, 'endpoint': endpoint, 'suite': args.suite, 'task_ids': task_ids,
-        'profile': profile, 'seed': args.seed, 'repeat': args.repeat,
-        'timeout': args.timeout, 'budget': args.budget,
-        'protocol': tasks[0].get('protocol', args.suite + '-chat-v1') if tasks else args.suite + '-chat-v1',
+        'model': args.model,
+        'endpoint': endpoint,
+        'suite': args.suite,
+        'task_ids': task_ids,
+        'profile': profile,
+        'seed': args.seed,
+        'repeat': args.repeat,
+        'timeout': args.timeout,
+        'budget': args.budget,
         'generation': generation,
         'attempts': [{'task': task_id, 'repeat': repeat, 'seed': generation['seed']}
                      for repeat in range(args.repeat) for task_id in task_ids],
-        'runtime_manifest': runtime, 'runtime_manifest_sha256': runtime_sha256,
-        'dataset_sha256': dataset_digests(root), 'python': platform.python_version(),
-        'sandbox_python': versions.get('sandbox_python'), 'numpy': versions.get('numpy'),
-        'platform': platform.platform(), **git_state(root), 'source_sha256': source_digest(root),
+        'dataset_sha256': dataset_digests(root),
+        'python': platform.python_version(),
+        'sandbox_python': versions.get('sandbox_python'),
+        'numpy': versions.get('numpy'),
+        'platform': platform.platform(),
+        **git_state(root),
+        'source_sha256': source_digest(root),
+        'runtime_manifest': runtime,
+        'runtime_manifest_sha256': runtime_sha256,
+        'protocol': protocol,
     }
     errors = schema_errors(manifest, SCHEMA)
     for needed, key in ((uses_sandbox, 'sandbox_python'), (uses_numpy, 'numpy')):
@@ -91,28 +193,82 @@ def main():
     if errors:
         message = 'incomplete run manifest: ' + ', '.join(errors)
         if args.require_full_manifest:
-            p.error(message)
+            args.error(message)
         print('warning: ' + message, file=sys.stderr)
-
     ensure_idle(endpoint)
-    args.output.parent.mkdir(parents=True,exist_ok=True)
-    start=time.monotonic()
-    with args.output.open('x', encoding='utf-8') as f:
-        def emit(record):f.write(json.dumps(record,ensure_ascii=False)+'\n');f.flush()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with args.output.open('x', encoding='utf-8') as handle:
+        def emit(record):
+            handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+            handle.flush()
+
         emit(manifest)
         for repeat in range(args.repeat):
             for task in tasks:
-                if time.monotonic()-start>=args.budget:emit({'type':'stop','reason':'time_budget'});return
-                prior=ensure_idle(endpoint);body=build_body(args.model,task,profile);tick=time.monotonic()
-                rec={'type':'result','model':args.model,'task':task['id'],'repeat':repeat,'loaded_before':prior,'request':body}
+                if time.monotonic() - started >= args.budget:
+                    emit({'type': 'stop', 'reason': 'time_budget'})
+                    return
+                prior = ensure_idle(endpoint)
+                body = build_body(args.model, task, profile)
+                tick = time.monotonic()
+                record = {
+                    'type': 'result',
+                    'model': args.model,
+                    'task': task['id'],
+                    'repeat': repeat,
+                    'loaded_before': prior,
+                    'request': body,
+                }
                 try:
-                    result=complete(endpoint,body,min(args.timeout,max(1,args.budget-(tick-start))))
-                    rec['wall_s']=round(time.monotonic()-tick,4);rec['response']=result
-                    choice=result['choices'][0];rec['finish_reason']=choice.get('finish_reason')
-                    rec['score']=grade(task,choice['message'])
-                    if rec['finish_reason']=='length':rec['score'].update(functional_pass=False,strict_pass=False,truncated=True)
-                except Exception as e:
-                    rec['wall_s']=round(time.monotonic()-tick,4);rec['error']=str(e)
-                emit(rec);print(json.dumps({k:rec.get(k) for k in ['task','repeat','wall_s','score','error']},ensure_ascii=False),flush=True)
-                if 'error' in rec:emit({'type':'stop','reason':'error_requires_inspection'});return
-if __name__=='__main__':main()
+                    remaining = max(1, args.budget - (tick - started))
+                    result = complete(endpoint, body, min(args.timeout, remaining))
+                    # One request today. Further turns of the same task append here
+                    # before task_account so wall time and tokens stay sums.
+                    account = task_account([turn_account(result, time.monotonic() - tick)])
+                    record['wall_s'] = account['time']['wall_s']
+                    record['tokens'] = account['tokens']
+                    record['time'] = account['time']
+                    record['request_accounts'] = account['requests_detail']
+                    record['response'] = result
+                    choice = result['choices'][0]
+                    record['finish_reason'] = choice.get('finish_reason')
+                    record['score'] = grade(task, choice['message'])
+                    if record['finish_reason'] == 'length':
+                        record['score'].update(functional_pass=False, strict_pass=False, truncated=True)
+                    if args.estimate_tokens and record['tokens']['source'] is None:
+                        record['token_estimate'] = _estimate(
+                            endpoint, args.timeout, body['messages'], choice.get('message'),
+                        )
+                except Exception as exc:
+                    _record_failure(record, tick)
+                    record['error'] = str(exc)
+                emit(record)
+                progress = {
+                    'task': record.get('task'),
+                    'repeat': record.get('repeat'),
+                    'wall_s': record.get('wall_s'),
+                    'total_tokens': record.get('tokens', {}).get('total_tokens'),
+                    'score': record.get('score'),
+                    'error': record.get('error'),
+                }
+                print(json.dumps(progress, ensure_ascii=False), flush=True)
+                if 'error' in record:
+                    emit({'type': 'stop', 'reason': 'error_requires_inspection'})
+                    return
+
+
+def main():
+    args = _parse_args()
+    if args.command == 'report':
+        _report(args.path)
+        return
+    if args.command == 'list':
+        for task in load_suite(args.suite):
+            print(task['id'], task['kind'])
+        return
+    _run(args)
+
+
+if __name__ == '__main__':
+    main()

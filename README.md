@@ -37,6 +37,49 @@ python3 -m bench report results/MODEL-custom.jsonl
 
 `--dry-run` prints selected tasks without network access or generation. `--task ID` selects a specific task. `--repeat 3` preserves every attempt rather than selecting the best. Output files use exclusive creation; existing runs are not overwritten.
 
+## Tokens and task time
+
+Each attempt records server `usage` and, when llama.cpp sends it, `timings`. Prompt, completion, reasoning, and total tokens come from `usage`. Completion tokens include reasoning tokens when the server total shows they were reported separately (`total_tokens == prompt_tokens + completion_tokens + reasoning_tokens`), as with some GPT-OSS responses. Wall time is the sum of every request the task made, measured around generation and not grading. Prefill and decode seconds are `prompt_ms` and `predicted_ms` divided by 1000. A missing `usage` object is null. `timings.prompt_n` is not copied into the token fields. `--estimate-tokens` stores a labeled `/tokenize` estimate under `token_estimate` and leaves the usage fields null.
+
+`python3 -m bench report` and `scripts/summarize_expanded.py` add the same aggregates per suite. The expanded auditor also adds them per model, over every attempt rather than as a median of suite medians. Totals, medians, and per-solved ratios are null when any attempt is missing that measurement. Per-solved ratios divide the complete total by functional passes. Published runs that predate these fields stay null and render as `n/a`; the numbers below are an example of the shape, not a measured model.
+
+| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | Total time s | Median time s | Time/solved s | Prefill s | Decode s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| example | custom | 600 | 200 | 300 | 6 | 2 | 3 | 0.9 | 4.7 |
+| old-run | custom | n/a | n/a | n/a | 1.5 | 1.5 | 1.5 | n/a | n/a |
+
+```json
+{
+  "tokens": {
+    "attempts": 3,
+    "attempts_with_usage": 3,
+    "attempts_missing_usage": 0,
+    "attempts_with_reasoning": 3,
+    "prompt_tokens_total": 170,
+    "completion_tokens_total": 430,
+    "reasoning_tokens_total": 30,
+    "total_tokens": 600,
+    "median_tokens_per_task": 200,
+    "tokens_per_solved_task": 300.0
+  },
+  "time": {
+    "attempts": 3,
+    "attempts_with_wall": 3,
+    "attempts_with_prefill": 3,
+    "attempts_with_decode": 3,
+    "total_wall_s": 6.0,
+    "median_wall_s": 2.0,
+    "time_per_solved_task_s": 3.0,
+    "total_prefill_s": 0.9,
+    "median_prefill_s": 0.3,
+    "prefill_per_solved_task_s": 0.45,
+    "total_decode_s": 4.7,
+    "median_decode_s": 1.5,
+    "decode_per_solved_task_s": 2.35
+  }
+}
+```
+
 Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/reasoning, and HumanEval10 approximately 2-10 minutes. These are not guarantees. `--budget` and `--timeout` stop the client; after a timeout, verify the server stopped generation. The runner stops on the first transport error and never switches models automatically. The idle check is not an exclusive lock: use a dedicated benchmark server and coordinate GPU use.
 
 ## Fair comparisons
