@@ -2,6 +2,7 @@ import copy,gzip,hashlib,json,pathlib
 from .core import extract_code
 from .sandbox import execute
 from .agent_grading import agent_score
+from .status import Status
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 
 def load_suite(name):
@@ -40,7 +41,19 @@ def grade(task,msg):
     if task['kind']=='assist-mini':
         from .assist_mini import grade as assist_grade
         return assist_grade(task,msg)
-    if task['kind']=='agent': return agent_score(task['id'][6:],msg)
+    if task['kind']=='agent':
+        score = agent_score(task['id'][6:], msg)
+        if score.get('functional_pass'):
+            score['status'] = Status.PASS
+        elif 'json_error' in score:
+            score['status'] = Status.FORMAT_ERROR
+        elif 'error' in score:
+            score['status'] = Status.INFRA_ERROR
+        elif score.get('excluded_from_aggregate'):
+            score['status'] = Status.UNKNOWN
+        else:
+            score['status'] = Status.WRONG_ANSWER
+        return score
     code,strict=extract_code(msg.get('content') or '')
     source='candidate_ns={}\nexec(compile('+repr(code)+', "candidate", "exec"),candidate_ns)\n'
     if task['kind']=='humaneval':
@@ -55,4 +68,5 @@ def grade(task,msg):
             source+='def mutable_ids(x):\n    result={id(x)} if isinstance(x,(dict,list,set)) else set()\n    if isinstance(x,(dict,list,tuple,set)):\n        for y in (x.values() if isinstance(x,dict) else x): result |= mutable_ids(y)\n    return result\nfor args, expected in cases:\n    supplied=copy.deepcopy(args)\n    result=candidate_ns["merge_patch"](*supplied)\n    assert not mutable_ids(result)&mutable_ids(supplied), "aliased input"\n'
     score=execute(source)
     passed=score['passed']
-    return {'functional_pass':passed,'strict_pass':passed and strict,'execution':score}
+    return {'status': score['status'], 'functional_pass': passed,
+            'strict_pass': passed and strict, 'execution': score}

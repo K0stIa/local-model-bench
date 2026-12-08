@@ -12,8 +12,9 @@ class HumanEvalPlusTests(unittest.TestCase):
     def test_reference_and_wrong(self):
         task = load_suite('humanevalplus')[0]
         row = task['source']
-        self.assertTrue(grade(task, {'content': row['prompt']+row['canonical_solution']})['functional_pass'])
-        self.assertFalse(grade(task, {'content': 'def has_close_elements(numbers, threshold): return False'})['functional_pass'])
+        self.assertEqual(grade(task, {'content': row['prompt']+row['canonical_solution']})['status'], 'pass')
+        self.assertEqual(grade(task, {'content': 'def has_close_elements(numbers, threshold): return False'})['status'],
+                         'wrong_answer')
 
     def test_sandbox_numpy(self):
         from bench.sandbox import execute

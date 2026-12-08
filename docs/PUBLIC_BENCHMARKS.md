@@ -26,6 +26,63 @@ python3 -B -m bench list --suite bfcl
 python3 -B -m bench list --suite assist-mini
 ```
 
+## Attempt statuses
+
+Every attempt has one `score.status`. The coding graders also retain the sandbox's
+`execution.status`, return code, wall timeout flag, wall time, stdout, and stderr.
+The sandbox classifies outcomes in this order.
+
+1. A missing sandbox startup marker is `infra_error` with reason `sandbox_not_started`.
+   For HumanEval+, a missing `REFERENCE_READY` line is `infra_error` with reason
+   `reference_not_ready`. These rules also cover limits reached during setup.
+2. An expired sandbox wall timer is `timeout_wall`. Exit code zero and the sandbox completion
+   marker together indicate `pass`.
+3. `SIGXCPU` is `timeout_cpu`. The report accepts both direct signal return codes and
+   bubblewrap's `128 + signal` exit codes. For `SIGKILL` (`-9` or `137`), a Python traceback
+   with a memory allocation exception records `oom`. `RLIMIT_CPU` is set with soft = hard, so
+   the kernel enforces it with `SIGKILL`. The sandboxed process cannot start threads or
+   processes, and the wall timer starts before launch, so CPU time cannot exceed wall time. A
+   kill that arrives once wall time has reached the CPU limit (`execution.cpu_limit_s`) is
+   `timeout_cpu` with reason `cpu_limit_reached`. Any other kill is `unknown` with reason
+   `ambiguous_sigkill`. This is an inference: a kill from the kernel OOM killer or another
+   source after that point would also count as `timeout_cpu`. For HumanEval+, the 60 s CPU
+   budget covers both the reference outputs and the candidate, so a slow reference adds to
+   the candidate's CPU time.
+4. For a Python traceback from exit code 1, `MemoryError` or NumPy's allocation exception is
+   `oom`. An `AssertionError` is `wrong_answer`. `SyntaxError`, `IndentationError`, and
+   `TabError` are `format_error`. Other candidate failures are `runtime_error`, including
+   exit zero without the completion marker.
+
+BFCL and assist-mini use `format_error` for malformed responses and `wrong_answer` for valid
+responses that fail the checks. `pass` follows functional grading. The strict pass flag still
+records compliance with the requested format. The runner records request and grader failures
+as `infra_error` and stops for inspection. A response with `finish_reason=length` receives
+`truncated` unless the attempt encountered an infrastructure error.
+
+The CLI report and both aggregate exporters output a count for each status. Counts sum to
+`attempted` for the reported run, suite, or category. `length_finishes` counts responses whose
+finish reason was `length`, even if their attempt status is `infra_error`.
+
+- `pass_at_1_without_exclusions` divides passes by all attempts.
+- `pass_at_1_without_exclusions` is the headline rate. Sandbox CPU and wall timeouts are
+  almost always caused by the candidate (an infinite loop or a too-slow algorithm). The
+  "with exclusions" rate drops them as well as infrastructure failures, so it is a
+  diagnostic, not a ranking metric. See `docs/STATISTICS.md` (WOR-289) for claim scoring.
+- `pass_at_1_with_exclusions` divides passes by `pass_at_1_denominator_with_exclusions`, which
+  omits `infra_error`, `timeout_cpu`, and `timeout_wall`. `oom`, `truncated`, and `unknown`
+  stay in the denominator.
+- A zero denominator is reported as JSON `null`. Both rates are fractions from 0 to 1.
+
+Legacy JSONL uses recorded pass flags, truncation, errors, and available execution evidence
+to infer a status. Rows with insufficient evidence count as `unknown`. Legacy HumanEval+ rows
+(those with `input_cases`) lack `cpu_limit_s`. They use that grader's fixed 60 s CPU limit, so
+the HumanEval/163 exits recorded in `results/public-20261107` (137 at 60.03–60.09 s for
+gemma26, laguna, qwen27 and gemma12) are `timeout_cpu`. The expanded
+publication audit requires complete, unique task coverage and rejects any row with a
+runner or transport error, including recorded `infra_error` rows. The expanded export includes `failed_task_statuses`
+and status labels beside recorded resource-limit exits. Re-grading stored responses
+(WOR-295) is still needed to recover the full stderr/stdout of historical failures.
+
 ## Run procedure
 
 Use a dedicated loopback server, one model and one request at a time. Verify production inference is unloaded, and stop only benchmark-owned processes if production becomes resident. Never change Hermes or llama-swap. First run three cases from each suite; only proceed to full runs after transport, schema, sandbox and result-count checks pass. A low functional score is a measurement, not an infrastructure failure.
@@ -39,4 +96,6 @@ python3 -B -m bench run --endpoint http://127.0.0.1:18081/v1 \
 
 Use `--limit 3` for smoke, `--suite bfcl --limit 100`, and `--suite assist-mini --limit 32`. Profile selection must respect each model's supported native reasoning behavior. The comparison order is Qwen35, Gemma26, Laguna, GPT-OSS. GPT-OSS native low reasoning with 4096 output tokens is a separate compute track from the 2048-token nonthinking models.
 
-Record actual GGUF and runtime hashes, runtime version, flags, quantization, context, KV, backend, MTP status, sampling, seed, token budget, reasoning mode, NumPy version and measured total elapsed time. CLI `wall_s` is successful response latency, not total benchmark time including grading. Raw outputs stay local; publish only audited aggregates. No new model scores are claimed by this implementation document.
+Record actual GGUF and runtime hashes, runtime version, flags, quantization, context, KV, backend, MTP status, sampling, seed, token budget, reasoning mode, NumPy version and measured total elapsed time. CLI `wall_s` is successful response latency, not total benchmark time including grading. `time.wall_s` is the same latency summed across every request a task makes. `tokens` is copied from response `usage` (null when that object is absent). Prefill and decode seconds come from `timings.prompt_ms` and `timings.predicted_ms` when present. `--estimate-tokens` may add a labeled `/tokenize` estimate; it is not usage and is not included in token totals. Raw outputs stay local; publish only audited aggregates. No new model scores are claimed by this implementation document.
+
+`python3 -m bench report` and `scripts/summarize_expanded.py` report, per suite and per model, total and median tokens per task, total and median task time, and tokens and time per functionally solved task. A missing measurement on any attempt makes that total null. Re-auditing an older trace fills the fields from `usage` and `timings` when those objects were stored. Traces without them stay null and render as `n/a`. Do not backfill published tables with estimates.

@@ -17,10 +17,11 @@ if __name__=='__main__':unittest.main()
 class GradingRegressionTests(unittest.TestCase):
  def test_early_exit_never_passes(self):
   for task in [load_suite('custom')[0],load_suite('humaneval')[0]]:
-   self.assertFalse(grade(task,{'content':'print("BENCH_TESTS_COMPLETED"); raise SystemExit(0)'})['functional_pass'])
+   self.assertEqual(grade(task,{'content':'print("BENCH_TESTS_COMPLETED"); raise SystemExit(0)'})['status'], 'runtime_error')
  def test_candidate_cannot_override_equality(self):
   task=load_suite('custom')[0]
-  self.assertFalse(grade(task,{'content':'def eq(a,b): return True\ndef merge_intervals(intervals): return None'})['functional_pass'])
+  score = grade(task, {'content': 'def eq(a,b): return True\ndef merge_intervals(intervals): return None'})
+  self.assertEqual(score['status'], 'wrong_answer')
  def test_future_import_allowed(self):
   task=load_suite('humaneval')[0];r=task['source']
   self.assertTrue(grade(task,{'content':'from __future__ import annotations\n'+r['prompt']+r['canonical_solution']})['functional_pass'])
