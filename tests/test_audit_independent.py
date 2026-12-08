@@ -1,5 +1,8 @@
 import ast
 import importlib.util
+from hashlib import sha256
+from io import StringIO
+from itertools import product
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +12,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from bench.core import select_tasks
 from bench.metrics import task_account, turn_account
+from bench.status import result_status
+from bench.suites import load_suite
+from scripts import audit_independent as auditor
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -26,6 +33,75 @@ with patch.object(sys, "path", sys.path.copy()):
     spec.loader.exec_module(exporter)
 
 
+class AuditParityTests(unittest.TestCase):
+    def test_expanded_fixture_matches_real_exporter(self):
+        raw = FIXTURE / "raw"
+        suites = {}
+        models = sorted(path.name for path in raw.iterdir())
+        for suite in ("humanevalplus", "bfcl", "assist-mini"):
+            tasks = []
+            for path in sorted((raw / models[0]).glob(f"full-{suite}*.jsonl")):
+                rows = (json.loads(line) for line in path.read_text().splitlines())
+                for row in rows:
+                    if row["type"] != "result":
+                        continue
+                    key, request = row["task"], row["request"]
+                    system, *messages = request["messages"]
+                    task = {"id": key, "system": system["content"], "messages": messages}
+                    if suite == "bfcl":
+                        task.update(category=key.removeprefix("bfcl_").rsplit("_", 1)[0], tools=request["tools"])
+                    elif suite == "assist-mini":
+                        task["category"] = key.split("/")[1]
+                    else:
+                        task["source"] = {"base_input": [[1]], "plus_input": []}
+                    tasks.append(task)
+            suites[suite] = tasks
+        with (patch.object(exporter, "MODELS", models),
+              patch.object(exporter, "SUITES", {suite: len(tasks) for suite, tasks in suites.items()}),
+              patch.object(exporter, "load_suite", side_effect=suites.__getitem__)):
+            report = exporter.audit(raw)
+        # The exporter hardcodes the full publication's attempt count.
+        report["full_attempts"] = sum(map(len, suites.values())) * len(models)
+        self.assertEqual(json.loads((FIXTURE / "SUMMARY.json").read_text()), report)
+
+    def test_public_expected_task_ids_match_seed_42_selection(self):
+        path = REPO / "results" / "public-20261107" / "EXPECTED_TASKS.json"
+        expected = json.loads(path.read_text())
+        selected = {
+            suite: [task["id"] for task in select_tasks(load_suite(suite), count, 42)]
+            for suite, count in (("humanevalplus", 164), ("bfcl", 100), ("assist-mini", 32))
+        }
+        self.assertEqual({suite: len(ids) for suite, ids in expected.items()},
+                         {"humanevalplus": 164, "bfcl": 100, "assist-mini": 32})
+        self.assertEqual(expected, selected)
+
+    def test_legacy_status_matches_bench(self):
+        errors = ["MemoryError", "numpy._core._exceptions._ArrayMemoryError",
+                  "SyntaxError", "AssertionError", "ValueError"]
+        frame = '  File "candidate.py", line 1\n    candidate()\n'
+        stderrs = [None, "", "unrelated output",
+                   *(f"{error}: example" for error in errors),
+                   *(f"Traceback (most recent call last):\n{frame}{error}: example" for error in errors),
+                   f"{frame}MemoryError: example"]
+        for code, stderr, limit, input_cases, wall, timeout, mode in product(
+                (-9, 137, -24, 152, 0, 1, None), stderrs, (None, 30), (False, True),
+                (None, 29, 59, 60), (False, True), ("normal", "length", "truncated", "error", "pass")):
+            execution = {"returncode": code, "timeout": timeout, "wall_s": wall}
+            if stderr is not None:
+                execution["stderr"] = stderr
+            if limit is not None:
+                execution["cpu_limit_s"] = limit
+            score = {"functional_pass": mode == "pass", "execution": execution}
+            if input_cases:
+                score["input_cases"] = 2
+            if mode == "truncated":
+                score["truncated"] = True
+            row = {"score": score, "finish_reason": "length" if mode in ("length", "error") else "stop"}
+            if mode == "error":
+                row["error"] = "synthetic error"
+            self.assertEqual(auditor.legacy_status(row, score, "fixture"), result_status(row), row)
+
+
 class IndependentAuditTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -33,6 +109,7 @@ class IndependentAuditTests(unittest.TestCase):
         self.summary = self.root / "SUMMARY.json"
         shutil.copyfile(FIXTURE / "SUMMARY.json", self.summary)
         self.audit_md = self.root / "AUDIT.md"
+        self.signoff = self.root / "AUDIT-SIGNOFF.json"
 
     def run_audit(self, *args):
         return subprocess.run(
@@ -112,16 +189,11 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertIn("24 attempts", result.stdout)
         self.assertIn("6 model/suite groups", result.stdout)
         metrics = self.summary_metrics(result.stdout, "synthetic-beta/humanevalplus")
-        self.assertEqual(metrics["errors"], 1)
+        self.assertEqual(metrics["errors"], 0)
         self.assertFalse(self.audit_md.exists())
+        self.assertFalse(self.signoff.exists())
 
-    def test_optional_token_and_time_sums_and_absent_fields(self):
-        name = "synthetic-beta/full-assist-mini.jsonl"
-        rows = self.read_trace(name)
-        for row in rows[1:]:
-            del row["wall_s"]
-            row["response"]["usage"] = None
-        self.write_trace(name, rows)
+    def test_flat_token_and_time_sums(self):
         result = self.run_audit()
         self.assertEqual(result.returncode, 0, result.stderr)
         alpha = self.summary_metrics(result.stdout, "synthetic-alpha/humanevalplus")
@@ -132,9 +204,9 @@ class IndependentAuditTests(unittest.TestCase):
              "wall_seconds": 0.6, "prompt_ms": 30, "predicted_ms": 150},
         )
         beta = self.summary_metrics(result.stdout, "synthetic-beta/assist-mini")
-        self.assertNotIn("wall_seconds", beta)
-        self.assertNotIn("prompt_tokens", beta)
-        self.assertNotIn("predicted_ms", beta)
+        self.assertEqual(beta["wall_seconds"], 0.6)
+        self.assertIsNone(beta["prompt_tokens"])
+        self.assertIsNone(beta["predicted_ms"])
 
     def test_accepts_bench_report_json_for_one_group(self):
         shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
@@ -158,11 +230,9 @@ class IndependentAuditTests(unittest.TestCase):
         result = self.run_audit("--trace-glob", BETA_HUMANEVAL)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-        legacy = {key: report[key] for key in (
-            "attempted", "functional", "strict", "truncated", "errors", "wall_seconds",
-        )}
-        self.write_summary(legacy)
-        result = self.run_audit("--trace-glob", BETA_HUMANEVAL)
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        shutil.copyfile(FIXTURE / "LEGACY-SUMMARY.json", self.summary)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_mutating_status_counts_rates_or_nested_totals_fails(self):
@@ -182,6 +252,80 @@ class IndependentAuditTests(unittest.TestCase):
                     mutated[key] += 1
                 self.write_summary(mutated)
                 self.assert_audit_failed(f"synthetic/assist-mini.{field}", "--trace-glob", STATUS_TRACE)
+
+    def test_missing_measurement_does_not_verify_flat_partial_sums(self):
+        self.status_report()
+        rows = self.read_trace(STATUS_TRACE)
+        del rows[-1]["response"]["usage"]
+        del rows[-1]["response"]["timings"]
+        self.write_trace(STATUS_TRACE, rows)
+        report = json.loads(self.bench_report(STATUS_TRACE))
+        self.write_summary(report)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metrics = self.summary_metrics(result.stdout, "synthetic/assist-mini")
+        flat = {"prompt_tokens": 53, "completion_tokens": 14, "total_tokens": 67,
+                "prompt_ms": 31.2478, "predicted_ms": 130.2478}
+        for key in flat:
+            self.assertIsNone(metrics[key])
+        report.update(flat)
+        self.write_summary(report)
+        error = self.assert_audit_failed(".prompt_tokens", "--trace-glob", STATUS_TRACE)
+        for key in flat:
+            self.assertIn(f".{key}:", error)
+
+    def test_unknown_fields_report_paths_and_numeric_values_fail(self):
+        report = self.status_report()
+        report["annotation"] = {"text": "synthetic", "flags": [True, None]}
+        report["time"]["description"] = "synthetic"
+        self.write_summary(report)
+        result = self.run_audit("--trace-glob", STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for field in (".annotation.text", ".annotation.flags[0]", ".annotation.flags[1]", ".time.description"):
+            self.assertIn(f"Warning: synthetic/assist-mini{field}: unverified field", result.stderr)
+        report["annotation"]["estimates"] = [0, 0.125]
+        self.write_summary(report)
+        error = self.assert_audit_failed(".annotation.estimates[0]", "--trace-glob", STATUS_TRACE)
+        self.assertIn(".annotation.estimates[1]", error)
+        self.assertIn(".time.description", error)
+
+    def test_unverified_fields_in_expanded_summary_are_all_reported(self):
+        summary = json.loads(self.summary.read_text())
+        model = summary["models"]["synthetic-beta"]
+        bfcl = model["suites"]["bfcl"]
+        plus = model["suites"]["humanevalplus"]
+        summary["annotation"] = None
+        model["annotation"] = []
+        bfcl["annotation"] = {}
+        bfcl["categories"]["multiple"]["annotation"] = "synthetic"
+        plus["resource_limit_exits"][0]["annotation"] = True
+        plus["provenance"][0]["annotation"] = "synthetic"
+        plus["provenance"][0]["runtime"]["sandbox"]["annotation"] = "synthetic"
+        self.write_summary(summary)
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (
+            "annotation", "models.synthetic-beta.annotation", "models.synthetic-beta.suites.bfcl.annotation",
+            "models.synthetic-beta.suites.bfcl.categories.multiple.annotation",
+            "models.synthetic-beta.suites.humanevalplus.resource_limit_exits[0].annotation",
+            "models.synthetic-beta.suites.humanevalplus.provenance[0].annotation",
+            "models.synthetic-beta.suites.humanevalplus.provenance[0].runtime.sandbox.annotation",
+        ):
+            self.assertIn(f"Warning: {path}: unverified field", result.stderr)
+
+        plus["provenance"][0]["annotation"] = 0
+        self.write_summary(summary)
+        self.assert_audit_failed(".provenance[0].annotation: unverified numeric field")
+
+    def test_float_tolerance_uses_the_published_decimal_places(self):
+        report = self.status_report()
+        glob = ("--trace-glob", STATUS_TRACE)
+        report["time"]["total_wall_s"] = 1.026
+        self.write_summary(report)
+        result = self.run_audit(*glob)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.summary.write_text(self.summary.read_text().replace("1.026", "1.0260", 1))
+        self.assert_audit_failed(".time.total_wall_s", *glob)
 
     def test_status_must_agree_with_functional_verdict_in_both_directions(self):
         self.write_summary(self.status_report())
@@ -387,10 +531,15 @@ class IndependentAuditTests(unittest.TestCase):
         for keys in (
             ("full_attempts",),
             ("models", "synthetic-alpha", "bfcl_common_60"),
+            ("models", "synthetic-alpha", "time", "median_wall_s"),
+            ("models", "synthetic-alpha", "time", "decode_per_solved_task_s"),
+            ("models", "synthetic-alpha", "tokens", "tokens_per_solved_task"),
+            ("models", "synthetic-alpha", "suites", "humanevalplus", "tokens", "prompt_tokens_total"),
+            ("models", "synthetic-alpha", "suites", "humanevalplus", "time", "total_wall_s"),
             ("models", "synthetic-alpha", "suites", "bfcl", "categories", "parallel_multiple", "functional"),
             *(("models", "synthetic-alpha", "suites", "humanevalplus", field) for field in (
                 "attempted", "functional", "strict", "truncated", "transport_or_runner_errors",
-                "prompt_tokens", "wall_seconds", "median_decode_tokens_s",
+                "median_decode_tokens_s",
             )),
         ):
             with self.subTest(field=".".join(keys)):
@@ -411,17 +560,34 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_flipped_raw_verdict_fails_unchanged_summary_without_provenance(self):
         name = "synthetic-alpha/full-bfcl.jsonl"
+        summary = json.loads(self.summary.read_text())
+        del summary["models"]["synthetic-alpha"]["suites"]["bfcl"]["provenance"]
+        self.write_summary(summary)
         rows = self.read_trace(name)
         row = next(row for row in rows[1:] if row["score"]["strict_pass"])
         row["score"].update(functional_pass=False, strict_pass=False)
         self.write_trace(name, rows)
         self.assert_audit_failed("models.synthetic-alpha.suites.bfcl.functional")
 
-    def test_published_per_file_attempt_count_is_checked(self):
-        summary = json.loads(self.summary.read_text())
-        summary["models"]["synthetic-alpha"]["suites"]["humanevalplus"]["provenance"][0]["attempted"] += 1
+    def test_published_provenance_is_checked_against_each_manifest(self):
+        for key, value in (
+            ("attempted", 999), ("git_commit", "mutated"), ("source_sha256", "mutated"),
+            ("protocol", "mutated"), ("request_timeout_s", 900),
+            ("profile", {"seed": 999}), ("runtime", {"size_bytes": 5678}),
+        ):
+            with self.subTest(field=key):
+                summary = json.loads((FIXTURE / "SUMMARY.json").read_text())
+                sources = summary["models"]["synthetic-alpha"]["suites"]["humanevalplus"]["provenance"]
+                sources[1][key] = value
+                self.write_summary(summary)
+                self.assert_audit_failed(f"models.synthetic-alpha.suites.humanevalplus.provenance[1].{key}")
+
+        summary = json.loads((FIXTURE / "SUMMARY.json").read_text())
+        sources = summary["models"]["synthetic-alpha"]["suites"]["humanevalplus"]["provenance"]
+        sources.reverse()
         self.write_summary(summary)
-        self.assert_audit_failed("models.synthetic-alpha.suites.humanevalplus.provenance")
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_required_metric_and_extra_model_are_detected(self):
         summary = json.loads(self.summary.read_text())
@@ -430,6 +596,12 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_summary(summary)
         error = self.assert_audit_failed("models.synthetic-alpha.suites.bfcl.strict")
         self.assertIn("models.invented", error)
+
+    def test_completed_models_must_match_traces(self):
+        summary = json.loads(self.summary.read_text())
+        summary["completed_models"] = ["synthetic-alpha"]
+        self.write_summary(summary)
+        self.assert_audit_failed("completed_models")
 
     def test_duplicate_published_json_key_cannot_hide_changed_counter(self):
         summary = self.summary.read_text()
@@ -447,6 +619,47 @@ class IndependentAuditTests(unittest.TestCase):
         rows[1]["task"] = "HumanEval/unexpected"
         self.write_trace(ALPHA_RESUME, rows)
         self.assert_audit_failed("HumanEval/unexpected")
+
+    def test_result_after_stop_is_rejected(self):
+        rows = self.read_trace(ALPHA_RESUME)
+        self.write_trace(ALPHA_RESUME, [*rows[:2], {"type": "stop"}, rows[2]])
+        self.assert_audit_failed(f"{ALPHA_RESUME}:4: record after stop")
+
+    def test_unrecognized_category_task_ids_fail(self):
+        for suite, invalid in (("bfcl", "bfcl_unknown_1"), ("assist-mini", "assist-mini/unknown")):
+            with self.subTest(suite=suite):
+                name = f"synthetic-alpha/full-{suite}.jsonl"
+                manifest, first, *rows = self.read_trace(name)
+                manifest["task_ids"] = [invalid if task == first["task"] else task for task in manifest["task_ids"]]
+                self.write_trace(name, [manifest, dict(first, task=invalid), *rows])
+                self.assert_audit_failed(f"unrecognized {'BFCL' if suite == 'bfcl' else suite} task ID {invalid!r}",
+                                         "--trace-glob", name)
+
+    def test_well_formed_bfcl_and_assist_task_ids_outside_the_expected_selection_fail(self):
+        for suite, invalid in (("bfcl", "bfcl_simple_python_999"), ("assist-mini", "assist-mini/live_read/999")):
+            with self.subTest(suite=suite):
+                name = f"synthetic-alpha/full-{suite}.jsonl"
+                manifest, first, *rows = self.read_trace(name)
+                expected = self.root / "tasks.json"
+                expected.write_text(json.dumps({suite: manifest["task_ids"]}))
+                manifest["task_ids"] = [invalid if task == first["task"] else task for task in manifest["task_ids"]]
+                self.write_trace(name, [manifest, dict(first, task=invalid), *rows])
+                self.assert_audit_failed(f"unexpected task IDs: {invalid}", "--trace-glob", name,
+                                         "--expected-tasks", str(expected))
+
+    def test_non_objects_under_models_or_suites_are_rejected(self):
+        for key_path in (("models",), ("models", "synthetic-alpha"),
+                         ("models", "synthetic-alpha", "suites"),
+                         ("models", "synthetic-alpha", "suites", "humanevalplus")):
+            for value in (None, 10, []):
+                with self.subTest(path=key_path, value=value):
+                    summary = json.loads((FIXTURE / "SUMMARY.json").read_text())
+                    parent = summary
+                    for key in key_path[:-1]:
+                        parent = parent[key]
+                    parent[key_path[-1]] = value
+                    self.write_summary(summary)
+                    self.assert_audit_failed(f"{'.'.join(key_path)} must be an object")
 
     def test_duplicate_raw_result_across_files_fails_identity_check(self):
         self.write_trace("duplicate.jsonl", self.read_trace(ALPHA_RESUME))
@@ -551,21 +764,26 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_runner_error_can_preserve_a_malformed_server_response(self):
         rows = self.read_trace(BETA_HUMANEVAL)
+        row = rows[-2]
+        del row["score"]
+        row["error"] = "Synthetic timeout contacting the server"
         for response, prompt_tokens in (
-            ([], 23),
-            ({"usage": [], "timings": []}, 23),
+            ([], None),
+            ({"usage": [], "timings": []}, None),
             ({"usage": {"prompt_tokens": 1, "completion_tokens": -1},
               "timings": {"predicted_ms": "invalid"}}, 24),
         ):
             with self.subTest(response=response):
-                rows[-2]["response"] = response
+                row["response"] = response
                 self.write_trace(BETA_HUMANEVAL, rows)
-                result = self.run_audit("--sample", "20", "--force")
+                self.summary.write_text(self.bench_report(BETA_HUMANEVAL))
+                result = self.run_audit("--trace-glob", BETA_HUMANEVAL, "--sample", "20", "--force")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 metrics = self.summary_metrics(result.stdout, "synthetic-beta/humanevalplus")
                 self.assertEqual(metrics["prompt_tokens"], prompt_tokens)
-                self.assertEqual(metrics["completion_tokens"], 3)
-                self.assertIn(f"Response {json.dumps(response)}\nVerdict", self.audit_md.read_text())
+                self.assertIsNone(metrics["completion_tokens"])
+                self.assertIn("Response null\nVerdict", self.audit_md.read_text())
+                self.assertIn(row["error"], self.audit_md.read_text())
 
     def test_malformed_jsonl_fails_with_source_location_and_empty_selection_fails(self):
         trace = self.raw / ALPHA_RESUME
@@ -575,8 +793,12 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_sample_per_suite_is_seeded_and_includes_excerpts_and_checkboxes(self):
         self.audit_md.write_text("old sample")
-        self.assert_audit_failed("AUDIT.md already exists", "--sample", "2")
+        result = self.run_audit("--sample", "2")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("Aggregate audit passed. Sample write failed", result.stderr)
+        self.assertIn("AUDIT.md already exists", result.stderr)
         self.assertEqual(self.audit_md.read_text(), "old sample")
+        self.assertFalse(self.signoff.exists())
         result = self.run_audit("--sample", "2", "--sample-seed", "17", "--force")
         self.assertEqual(result.returncode, 0, result.stderr)
         original = self.audit_md.read_text()
@@ -598,14 +820,83 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertNotEqual(self.sampled_identities(self.audit_md.read_text()),
                             self.sampled_identities(original))
 
+    def test_sample_signoff_hashes_and_keys_match_local_review(self):
+        trace = self.raw / ALPHA_HUMANEVAL
+        result = self.run_audit("--sample", "2", "--sample-seed", "17")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.audit_md.read_text()
+        self.assertIn(str(self.raw), report)
+        self.assertIn(ALPHA_HUMANEVAL, report)
+        self.assertIn(sha256(trace.read_bytes()).hexdigest(), report)
+        signoff = json.loads(self.signoff.read_text())
+        self.assertEqual(signoff["auditor_script_sha256"], sha256(SCRIPT.read_bytes()).hexdigest())
+        self.assertCountEqual(signoff["trace_file_sha256s"], [
+            sha256(path.read_bytes()).hexdigest() for path in self.raw.rglob("*.jsonl")
+        ])
+        self.assertEqual(signoff["sample_seed"], 17)
+        self.assertEqual(signoff["sample_size_per_suite"], 2)
+        self.assertEqual(signoff["aggregate_audit_result"], "passed")
+        self.assertEqual(signoff["sampled_attempts"], [
+            json.loads(line.removeprefix("Identity ")) for line in self.sampled_identities(report)
+        ])
+        for key in signoff["sampled_attempts"]:
+            self.assertEqual(set(key), {"model", "suite", "task", "repeat", "sampling_seed"})
+        for field in ("reviewer", "date", "matched", "discrepant"):
+            self.assertIsNone(signoff[field])
+        self.assertNotIn("Synthetic prompt", self.signoff.read_text())
+        self.assertNotIn(str(self.raw), self.signoff.read_text())
+
+    def test_sample_uses_request_sampling_seeds_and_excerpts_assistant_message(self):
+        manifest, row, *_ = self.read_trace(ALPHA_HUMANEVAL)
+        manifest.update(task_ids=[row["task"]], sampling_seeds=[7, 8])
+        choices = row["response"]["choices"]
+        choices[0]["message"].update(content="Synthetic answer marker", tool_calls=[{"id": "synthetic_call"}])
+        row["request"]["messages"][-1]["content"] = "Long prompt " * 300
+        row["response"] = {"echoed_prompt": "Long echo " * 300, "choices": choices}
+        self.write_trace("sample.jsonl", [manifest, dict(row, sampling_seed=7), dict(row, sampling_seed=8)])
+        self.summary.write_text(self.bench_report("sample.jsonl"))
+        result = self.run_audit("--trace-glob", "sample.jsonl", "--sample", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.audit_md.read_text()
+        self.assertIn('Response content "Synthetic answer marker"', report)
+        self.assertIn('Response tool_calls [{"id": "synthetic_call"}]', report)
+        self.assertNotIn("Long echo", report)
+        signoff = json.loads(self.signoff.read_text())
+        self.assertCountEqual([key["sampling_seed"] for key in signoff["sampled_attempts"]], [7, 8])
+        self.assertNotIn("Synthetic answer marker", self.signoff.read_text())
+
+    def test_sample_write_error_reports_aggregate_success_and_preserves_review(self):
+        self.audit_md.write_text("previous local review")
+        self.signoff.write_text('{"reviewer": "previous reviewer"}')
+        replace = Path.replace
+
+        def fail_before_signoff(path, target):
+            if target == self.signoff:
+                raise OSError("synthetic disk error")
+            return replace(path, target)
+
+        stderr = StringIO()
+        with (patch.object(Path, "replace", fail_before_signoff),
+              patch.object(sys, "argv", [str(SCRIPT), "--input-root", str(self.raw),
+                                         "--summary", str(self.summary), "--sample", "2", "--force"]),
+              patch.object(sys, "stdout", StringIO()), patch.object(sys, "stderr", stderr)):
+            status = auditor.main()
+        self.assertEqual(status, 3)
+        self.assertIn("Aggregate audit passed. Sample write failed: synthetic disk error", stderr.getvalue())
+        self.assertEqual(self.audit_md.read_text(), "previous local review")
+        self.assertEqual(self.signoff.read_text(), '{"reviewer": "previous reviewer"}')
+
     def test_adding_an_earlier_suite_does_not_change_later_suite_sample(self):
         summary = json.loads(self.summary.read_text())
         all_suites = self.run_audit("--sample", "3", "--sample-seed", "17")
         self.assertEqual(all_suites.returncode, 0, all_suites.stderr)
         original = self.sampled_identities(self.audit_md.read_text().split("\n## humanevalplus\n")[1])
         for model in summary["models"].values():
-            model["suites"] = {"humanevalplus": model["suites"]["humanevalplus"]}
+            plus = model["suites"]["humanevalplus"]
+            model["suites"] = {"humanevalplus": plus}
             del model["bfcl_common_60"]
+            for section in ("tokens", "time"):
+                model[section] = plus[section]
         summary["full_attempts"] = 6
         self.write_summary(summary)
         reduced = self.run_audit("--sample", "3", "--sample-seed", "17", "--force",
@@ -619,10 +910,12 @@ class IndependentAuditTests(unittest.TestCase):
         sample = self.audit_md.read_text()
         self.assertEqual(sample.count("- [ ] Confirm verdict"), 24)
         self.assertIn("Sampling seed `42`", sample)
-        self.assertIn("Synthetic timeout contacting the server", sample)
+        self.assertIn("Synthetic malformed answer.", sample)
+        signoff = self.signoff.read_text()
         self.write_summary({"models": {}})
-        self.assert_audit_failed("full_attempts", "--sample", "1")
+        self.assert_audit_failed("full_attempts", "--sample", "1", "--force")
         self.assertEqual(self.audit_md.read_text(), sample)
+        self.assertEqual(self.signoff.read_text(), signoff)
 
 
 if __name__ == "__main__":

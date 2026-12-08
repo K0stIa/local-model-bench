@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from decimal import Decimal, DecimalException
 from hashlib import sha256
 from itertools import product
 import json
@@ -13,7 +14,7 @@ import re
 import signal
 from statistics import median
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
 
 VERDICT_COUNTS = ("attempted", "functional", "strict")
@@ -33,10 +34,8 @@ SUM_FIELDS = (
     "wall_seconds", "prompt_tokens", "completion_tokens", "total_tokens",
     "prompt_ms", "predicted_ms",
 )
-TIME_FIELDS = {
-    "wall_seconds", "prompt_ms", "predicted_ms",
-    "median_response_wall_s", "median_decode_tokens_s",
-}
+RESPONSE_MEDIANS = {"median_response_wall_s", "median_decode_tokens_s"}
+TIME_FIELDS = {"wall_seconds", "prompt_ms", "predicted_ms"}
 TOKEN_TOTALS = {
     "prompt_tokens_total": "prompt_tokens",
     "completion_tokens_total": "completion_tokens",
@@ -53,8 +52,11 @@ PYTHON_ERRORS = {
     "IndentationError": "format_error",
     "TabError": "format_error",
 }
-UNORDERED_FIELDS = {"completed_models", "resource_limit_exits", "provenance"}
-SOURCE_FIELDS = ("result_file_sha256", "attempted")
+MANIFEST_CLAIMS = {
+    "git_commit": "git_commit", "source_sha256": "source_sha256", "protocol": "protocol",
+    "request_timeout_s": "timeout", "profile": "profile", "runtime": "runtime_manifest",
+}
+PUBLICATION_METADATA = {"protocol", "raw_traces_published", "pending_models"}
 SUITES = {"custom", "humaneval", "humanevalplus", "bfcl", "assist-mini"}
 MISSING = object()
 
@@ -75,19 +77,26 @@ class TraceManifest:
     path: Path
     tasks: frozenset[str]
     repeats: int
-    seed: int
+    selection_seed: int
+    sampling_seeds: tuple[int, ...]
     profile: dict | None
     created_utc: str | None
 
     def attempt_ids(self):
-        return set(product(self.tasks, range(self.repeats), [self.seed]))
+        return set(product(self.tasks, range(self.repeats), self.sampling_seeds))
+
+
+@dataclass
+class TraceSource:
+    path: Path
+    claims: dict
 
 
 @dataclass
 class TraceGroup:
     manifests: list[TraceManifest] = field(default_factory=list)
     attempts: dict[tuple[str, int, int], Attempt] = field(default_factory=dict)
-    provenance: list[dict] = field(default_factory=list)
+    sources: list[TraceSource] = field(default_factory=list)
 
 
 def unique_object(pairs):
@@ -99,9 +108,9 @@ def unique_object(pairs):
     return result
 
 
-def parse_record(line, source):
+def parse_record(line, source, *, parse_float=float):
     try:
-        record = json.loads(line, object_pairs_hook=unique_object)
+        record = json.loads(line, object_pairs_hook=unique_object, parse_float=parse_float)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{source}: invalid JSON: {exc.msg}") from exc
     except ValueError as exc:
@@ -136,7 +145,13 @@ def manifest_plan(record, path):
     created = record.get("created_utc")
     if not isinstance(created, str):
         created = None
-    return model, suite, TraceManifest(path, tasks, repeats, seed, profile, created)
+    legacy_seed = profile.get("seed") if profile is not None else None
+    sampling_seeds = record.get("sampling_seeds", [seed if legacy_seed is None else legacy_seed])
+    if (not isinstance(sampling_seeds, list) or not sampling_seeds
+            or any(type(value) is not int for value in sampling_seeds)
+            or len(set(sampling_seeds)) != len(sampling_seeds)):
+        raise ValueError(f"{source}: invalid manifest sampling_seeds")
+    return model, suite, TraceManifest(path, tasks, repeats, seed, tuple(sampling_seeds), profile, created)
 
 
 def legacy_status(row, score, source):
@@ -228,11 +243,12 @@ def read_traces(root, pattern):
             source = f"{name}:1"
             line = trace.readline()
             digest = sha256(line)
-            model, suite, manifest = manifest_plan(parse_record(line, source), name)
+            manifest_row = parse_record(line, source)
+            model, suite, manifest = manifest_plan(manifest_row, name)
             group = groups[model, suite]
             group.manifests.append(manifest)
-            seed = manifest.seed
             plan = manifest.attempt_ids()
+            default_seed = manifest.sampling_seeds[0] if len(manifest.sampling_seeds) == 1 else None
             stopped = False
             attempted = 0
             for line_number, line in enumerate(trace, 2):
@@ -248,8 +264,10 @@ def read_traces(root, pattern):
                 if kind != "result":
                     raise ValueError(f"{source}: expected a result or stop record")
                 task, repeat = record.get("task"), record.get("repeat")
-                if record.get("model") != model or not isinstance(task, str) or type(repeat) is not int:
-                    raise ValueError(f"{source}: invalid result model, task or repeat")
+                seed = record.get("sampling_seed", default_seed)
+                if (record.get("model") != model or not isinstance(task, str)
+                        or type(repeat) is not int or type(seed) is not int):
+                    raise ValueError(f"{source}: invalid result model, task, repeat or sampling_seed")
                 identity = task, repeat, seed
                 if identity not in plan:
                     raise ValueError(f"{source}: task={task} repeat={repeat} seed={seed} outside manifest")
@@ -258,7 +276,9 @@ def read_traces(root, pattern):
                     raise ValueError(f"{source}: duplicate attempt {identity!r}, first seen at {previous}")
                 group.attempts[identity] = read_attempt(record, source)
                 attempted += 1
-            group.provenance.append({"result_file_sha256": digest.hexdigest(), "attempted": attempted})
+            claims = {"result_file_sha256": digest.hexdigest(), "attempted": attempted}
+            claims.update({key: manifest_row[name] for key, name in MANIFEST_CLAIMS.items() if name in manifest_row})
+            group.sources.append(TraceSource(name, claims))
 
     return groups
 
@@ -302,8 +322,11 @@ def coverage_diffs(groups, expected_tasks, expected_counts):
         profile = json.dumps(original.profile, sort_keys=True)
         for part in group.manifests:
             source = f"{part.path}:1"
-            if part.seed != original.seed:
-                diffs.append(f"{path}: {source}: manifest seed {part.seed} differs from {original.seed} in {original.path}")
+            if part.selection_seed != original.selection_seed:
+                diffs.append(f"{path}: {source}: manifest seed {part.selection_seed} differs from "
+                             f"{original.selection_seed} in {original.path}")
+            if set(part.sampling_seeds) - set(original.sampling_seeds):
+                diffs.append(f"{path}: {source}: manifest sampling_seeds outside original {original.path}")
             if json.dumps(part.profile, sort_keys=True) != profile:
                 diffs.append(f"{path}: {source}: manifest profile differs from {original.path}")
             if extra := part.tasks - original.tasks:
@@ -438,7 +461,7 @@ def summarize(suite, group):
             ("prompt_ms", account["prefill_s"]), ("predicted_ms", account["decode_s"]),
         ):
             if value is not None:
-                observations[key].append(value * 1000 if key.endswith("_ms") else value)
+                observations[key].append(value)
 
         score = optional_object(row, "score", source)
         execution = optional_object(score, "execution", source)
@@ -454,38 +477,72 @@ def summarize(suite, group):
         failed_task_ids=list(failures),
         failed_task_statuses=failures,
         resource_limit_exits=exits,
-        provenance=group.provenance,
     )
-    for key in SUM_FIELDS:
-        if observations[key]:
-            add = sum if key.endswith("_tokens") else math.fsum
-            metrics[key] = add(observations[key])
+    if observations["wall_seconds"]:
+        metrics["wall_seconds"] = math.fsum(observations["wall_seconds"])
+    for key in SUM_FIELDS[1:]:
+        series = observations[key]
+        if not series or len(series) != len(attempts):
+            metrics[key] = None
+        else:
+            metrics[key] = math.fsum(series) * 1000 if key.endswith("_ms") else sum(series)
     for key in ("response_wall_s", "decode_tokens_s"):
         series = observations[key]
         metrics[f"median_{key}"] = median(series) if series else None
     return metrics
 
 
-def compare(path, published, actual, diffs):
+def check_unverified(path, published, known, diffs, warnings):
+    for key in sorted(published.keys() - known):
+        report_unverified(f"{path}.{key}" if path else key, published[key], diffs, warnings)
+
+
+def report_unverified(path, value, diffs, warnings):
+    if isinstance(value, dict) and value:
+        check_unverified(path, value, set(), diffs, warnings)
+    elif isinstance(value, list) and value:
+        for index, item in enumerate(value):
+            report_unverified(f"{path}[{index}]", item, diffs, warnings)
+    elif type(value) in (int, float, Decimal):
+        diffs.append(f"{path}: unverified numeric field")
+    else:
+        warnings.append(f"{path}: unverified field")
+
+
+def compare(path, published, actual, diffs, *, warnings=None, rounded_seconds=False):
     key = path.rsplit(".", 1)[-1]
+    if actual is MISSING and published is not MISSING and warnings is not None:
+        report_unverified(path, published, diffs, warnings)
     if isinstance(published, dict) and isinstance(actual, dict):
-        for child in sorted(published.keys() | actual.keys()):
-            compare(f"{path}.{child}", published.get(child, MISSING), actual.get(child, MISSING), diffs)
+        keys = published.keys() | actual.keys()
+        if warnings is not None:
+            check_unverified(path, published, actual.keys(), diffs, warnings)
+            keys = actual.keys()
+        for child in sorted(keys):
+            compare(f"{path}.{child}", published.get(child, MISSING), actual.get(child, MISSING), diffs,
+                    warnings=warnings, rounded_seconds=rounded_seconds)
         return
-    if key in UNORDERED_FIELDS and isinstance(published, list) and isinstance(actual, list):
-        if key == "resource_limit_exits" and not any(
-                isinstance(item, dict) and "status" in item for item in published):
-            actual = [{name: value for name, value in item.items() if name != "status"} for item in actual]
-        equal = sorted(json.dumps(item, sort_keys=True) for item in published) == sorted(
-            json.dumps(item, sort_keys=True) for item in actual)
-    elif type(published) in (int, float) and type(actual) in (int, float) and (
+    if isinstance(published, list) and isinstance(actual, list) and len(published) == len(actual):
+        for index, (declared, recomputed) in enumerate(zip(published, actual)):
+            compare(f"{path}[{index}]", declared, recomputed, diffs, warnings=warnings)
+        return
+    if rounded_seconds and type(published) in (int, float, Decimal) and type(actual) in (int, float) and (
+            key.endswith("_s") and key.startswith(("total_", "median_")) or key.endswith("_per_solved_task_s")):
+        decimal = Decimal(str(published))
+        quantum = Decimal(5).scaleb(decimal.as_tuple().exponent - 1)
+        equal = abs(decimal - Decimal(str(actual))) <= quantum
+    elif type(published) in (int, float, Decimal) and type(actual) in (int, float) and (
             key in TIME_FIELDS or key in PASS_RATES):
         tolerance = 1e-12 if key in PASS_RATES else 1e-9
-        equal = math.isclose(published, actual, rel_tol=1e-12, abs_tol=tolerance)
+        equal = math.isclose(float(published), actual, rel_tol=1e-12, abs_tol=tolerance)
+    elif isinstance(published, Decimal) and type(actual) is float:
+        equal = published == Decimal(str(actual))
     else:
         equal = type(published) is type(actual) and published == actual
     if not equal:
-        left = "<missing>" if published is MISSING else repr(published)
+        left = str(published) if isinstance(published, Decimal) else repr(published)
+        if published is MISSING:
+            left = "<missing>"
         right = "<missing>" if actual is MISSING else repr(actual)
         diffs.append(f"{path}: published {left}, recomputed {right}")
 
@@ -507,7 +564,7 @@ def compare_statuses(path, published, actual, diffs, *, require_truncated=False)
         compare(f"{path}.{key}", declared, recomputed, diffs)
 
 
-def compare_categories(path, published, actual, diffs):
+def compare_categories(path, published, actual, diffs, warnings):
     if not isinstance(published, dict):
         compare(path, published, actual, diffs)
         return
@@ -520,19 +577,16 @@ def compare_categories(path, published, actual, diffs):
             declared = {key: value for key, value in declared.items() if key not in OPTIONAL_VERDICTS}
         if isinstance(counts, dict):
             counts = {key: counts[key] for key in VERDICT_COUNTS}
-        compare(child, declared, counts, diffs)
+        compare(child, declared, counts, diffs, warnings=warnings)
 
 
-def complete_stats(values, places=None):
+def complete_stats(values):
     if not values or None in values:
         return None, None
-    total, middle = sum(values), median(values)
-    if places is not None:
-        return round(total, places), round(middle, places)
-    return total, middle
+    return sum(values), median(values)
 
 
-def compare_efficiency(path, published, attempts, diffs):
+def compare_efficiency(path, published, attempts, diffs, warnings):
     sections = {"tokens", "time"} & published.keys()
     if not sections:
         return
@@ -558,31 +612,94 @@ def compare_efficiency(path, published, attempts, diffs):
             "attempts_with_reasoning": sum(a["reasoning_tokens"] is not None for a in accounts),
             "tokens_per_solved_task": per_solved(totals["total_tokens"]),
         }
-        compare(f"{path}.tokens", published["tokens"], tokens, diffs)
+        compare(f"{path}.tokens", published["tokens"], tokens, diffs, warnings=warnings)
     if "time" in sections:
         timing = {"attempts": len(accounts)}
         for name, per_solved_name, places in TIME_ACCOUNTS:
             values = [account[f"{name}_s"] for account in accounts]
-            total, middle = complete_stats([float(v) if v is not None else None for v in values], places)
+            total, middle = complete_stats(values)
             timing[f"attempts_with_{name}"] = sum(value is not None for value in values)
             timing[f"total_{name}_s"] = total
             timing[f"median_{name}_s"] = middle
-            timing[f"{per_solved_name}_per_solved_task_s"] = per_solved(total)
-        compare(f"{path}.time", published["time"], timing, diffs)
+            # The exporter divides the rounded total by the number of solved tasks.
+            timing[f"{per_solved_name}_per_solved_task_s"] = (
+                round(float(total), places) / solved if total is not None and solved else None
+            )
+        compare(f"{path}.time", published["time"], timing, diffs, warnings=warnings, rounded_seconds=True)
 
 
-def compare_publication(published, metrics, groups):
-    diffs = []
+def required_object(parent, key, path):
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must be an object")
+    return value
+
+
+def compare_exits(path, published, actual, diffs, warnings):
+    if not isinstance(published, list) or any(not isinstance(item, dict) for item in published):
+        raise ValueError(f"{path} must be a list of objects")
+    fields = {"task", "returncode", "wall_s", "wall_timeout", "status"}
+    if not any("status" in item for item in published):
+        fields.remove("status")  # Older reports omitted the status on each exit.
+    for index, item in enumerate(published):
+        check_unverified(f"{path}[{index}]", item, fields, diffs, warnings)
+
+    def ordered(items):
+        sort_fields = ("task", "returncode", "status", "wall_timeout", "wall_s")
+        return sorted(({key: item[key] for key in fields & item.keys()} for item in items),
+                      key=lambda item: tuple(str(item.get(key)) for key in sort_fields))
+
+    compare(path, ordered(published), ordered(actual), diffs)
+
+
+def compare_provenance(path, published, sources, diffs, warnings):
+    if not isinstance(published, list) or any(not isinstance(item, dict) for item in published):
+        raise ValueError(f"{path} must be a list of objects")
+    required = {"result_file_sha256", "attempted"}
+    known = required | MANIFEST_CLAIMS.keys()
+    digests = Counter(source.claims["result_file_sha256"] for source in sources)
+    actual = {source.claims["result_file_sha256"]: source.claims for source in sources}
+    for index, entry in enumerate(published):
+        child = f"{path}[{index}]"
+        check_unverified(child, entry, known, diffs, warnings)
+        digest = entry.get("result_file_sha256")
+        if not isinstance(digest, str) or digests[digest] <= 0:
+            diffs.append(f"{child}.result_file_sha256: no matching trace for {digest!r}")
+            for key in sorted(entry.keys() & (known - {"result_file_sha256"})):
+                report_unverified(f"{child}.{key}", entry[key], diffs, warnings)
+            continue
+        digests[digest] -= 1
+        claims = actual[digest]
+        keys = required | ((entry.keys() | claims.keys()) & (known - {"runtime"}))
+        for key in sorted(keys):
+            declared, recomputed = entry.get(key, MISSING), claims.get(key, MISSING)
+            compare(f"{child}.{key}", declared, recomputed, diffs)
+        if "runtime" in entry:
+            runtime = claims.get("runtime", MISSING)
+            if isinstance(entry["runtime"], dict) and isinstance(runtime, dict):
+                runtime = {key: runtime[key] for key in entry["runtime"].keys() & runtime.keys()}
+            compare(f"{child}.runtime", entry["runtime"], runtime, diffs, warnings=warnings)
+    for digest, missing in sorted(digests.items()):
+        if missing:
+            diffs.append(f"{path}: missing {missing} provenance entries for trace {digest}")
+
+
+def compare_publication(published, metrics, groups, diffs, warnings):
+    sections = {"tokens", "time"}
+    optional = set(SUM_FIELDS) | RESPONSE_MEDIANS | {"failed_task_ids", "failed_task_statuses"}
     if "models" not in published and "full_attempts" not in published:
         if len(metrics) != 1:
             raise ValueError("a bench report requires exactly one model/suite group")
         (model, suite), actual = next(iter(metrics.items()))
         path = f"{model}/{suite}"
-        for key in (*VERDICT_COUNTS, "errors", "wall_seconds"):
-            compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs)
+        required = {*VERDICT_COUNTS, "errors", "wall_seconds"}
+        for key in sorted(required | (optional & published.keys())):
+            compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs,
+                    rounded_seconds=key in RESPONSE_MEDIANS)
         compare_statuses(path, published, actual, diffs, require_truncated=True)
-        compare_efficiency(path, published, groups[model, suite].attempts.values(), diffs)
-        return diffs
+        compare_efficiency(path, published, groups[model, suite].attempts.values(), diffs, warnings)
+        check_unverified(path, published, required | optional | OPTIONAL_VERDICTS | sections, diffs, warnings)
+        return
 
     compare("full_attempts", published.get("full_attempts", MISSING),
             sum(values["attempted"] for values in metrics.values()), diffs)
@@ -590,49 +707,62 @@ def compare_publication(published, metrics, groups):
     for (model, suite), values in metrics.items():
         models[model][suite] = values
     if "completed_models" in published:
-        compare("completed_models", published["completed_models"], list(models), diffs)
+        names = published["completed_models"]
+        if isinstance(names, list) and all(isinstance(name, str) for name in names):
+            names = sorted(names)
+        compare("completed_models", names, sorted(models), diffs)
+    check_unverified("", published, PUBLICATION_METADATA | {"full_attempts", "completed_models", "models"},
+                     diffs, warnings)
 
-    published_models = optional_object(published, "models", "aggregate")
+    published_models = required_object(published, "models", "models")
     for model in sorted(published_models.keys() | models.keys()):
         model_path = f"models.{model}"
         if model not in published_models or model not in models:
             compare(model_path, "present" if model in published_models else MISSING,
                     "present" if model in models else MISSING, diffs)
+            if model in published_models:
+                report_unverified(model_path, published_models[model], diffs, warnings)
             continue
-        published_model = optional_object(published_models, model, "aggregate")
-        published_suites = optional_object(published_model, "suites", model_path)
+        published_model = required_object(published_models, model, model_path)
+        published_suites = required_object(published_model, "suites", f"{model_path}.suites")
+        check_unverified(model_path, published_model, sections | {"suites", "bfcl_common_60"}, diffs, warnings)
         suites = models[model]
         for suite in sorted(published_suites.keys() | suites.keys()):
             path = f"{model_path}.suites.{suite}"
             if suite not in published_suites or suite not in suites:
                 compare(path, "present" if suite in published_suites else MISSING,
                         "present" if suite in suites else MISSING, diffs)
+                if suite in published_suites:
+                    report_unverified(path, published_suites[suite], diffs, warnings)
                 continue
-            declared = optional_object(published_suites, suite, path)
+            declared = required_object(published_suites, suite, path)
             actual = suites[suite]
-            required = (*VERDICT_COUNTS, "transport_or_runner_errors")
-            optional = (*SUM_FIELDS, *TIME_FIELDS, "failed_task_ids", "failed_task_statuses", "resource_limit_exits")
-            for key in (*required, *sorted(set(optional) & declared.keys())):
+            required = {*VERDICT_COUNTS, "transport_or_runner_errors"}
+            for key in sorted(required | ((optional | {"errors"}) & declared.keys())):
                 actual_key = "errors" if key == "transport_or_runner_errors" else key
-                compare(f"{path}.{key}", declared.get(key, MISSING), actual.get(actual_key, MISSING), diffs)
+                compare(f"{path}.{key}", declared.get(key, MISSING), actual.get(actual_key, MISSING), diffs,
+                        rounded_seconds=key in RESPONSE_MEDIANS)
+            known = required | optional | OPTIONAL_VERDICTS | sections | {
+                "categories", "errors", "resource_limit_exits", "provenance",
+            }
+            check_unverified(path, declared, known, diffs, warnings)
             compare_statuses(path, declared, actual, diffs, require_truncated=True)
             compare_categories(f"{path}.categories", declared.get("categories", MISSING),
-                               actual["categories"], diffs)
-            compare_efficiency(path, declared, groups[model, suite].attempts.values(), diffs)
+                               actual["categories"], diffs, warnings)
+            compare_efficiency(path, declared, groups[model, suite].attempts.values(), diffs, warnings)
+            if "resource_limit_exits" in declared:
+                compare_exits(f"{path}.resource_limit_exits", declared["resource_limit_exits"],
+                              actual["resource_limit_exits"], diffs, warnings)
             if "provenance" in declared:
-                sources = declared["provenance"]
-                if not isinstance(sources, list) or any(not isinstance(item, dict) for item in sources):
-                    raise ValueError(f"{path}.provenance must be a list of objects")
-                sources = [{key: item[key] for key in SOURCE_FIELDS if key in item} for item in sources]
-                compare(f"{path}.provenance", sources, actual["provenance"], diffs)
+                compare_provenance(f"{path}.provenance", declared["provenance"],
+                                   groups[model, suite].sources, diffs, warnings)
         model_attempts = (attempt for suite in published_suites if suite in suites
                           for attempt in groups[model, suite].attempts.values())
-        compare_efficiency(model_path, published_model, model_attempts, diffs)
+        compare_efficiency(model_path, published_model, model_attempts, diffs, warnings)
         if "bfcl_common_60" in published_model:
             categories = suites.get("bfcl", {}).get("categories", {})
             common = sum(categories[name]["functional"] for name in COMMON_BFCL if name in categories)
             compare(f"{model_path}.bfcl_common_60", published_model["bfcl_common_60"], common, diffs)
-    return diffs
 
 
 def excerpt(data):
@@ -640,52 +770,99 @@ def excerpt(data):
     return text if len(text) <= 1200 else text[:1200] + " ... (see full trace)"
 
 
-def write_sample(path, groups, count, seed, *, force):
+def assistant_excerpts(row):
+    response = row.get("response")
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get("message")
+        if isinstance(message, dict):
+            return [f"Response {key} {excerpt(message[key])}" for key in ("content", "tool_calls") if key in message]
+    return []
+
+
+def write_sample(path, signoff_path, root, groups, count, seed, *, force):
+    for target in (path, signoff_path):
+        if target.is_dir():
+            raise ValueError(f"{target} is a directory")
+        if not force and (target.exists() or target.is_symlink()):
+            raise ValueError(f"{target} already exists. Use --force to replace review files.")
+
     candidates = defaultdict(list)
     for (model, suite), group in sorted(groups.items()):
         for identity, attempt in sorted(group.attempts.items()):
             candidates[suite].append((model, identity, attempt))
 
+    sources = sorted((source for group in groups.values() for source in group.sources),
+                     key=lambda source: source.path)
     lines = [
         "# Manual benchmark audit", "",
+        f"Input root `{root.resolve()}`.", "",
         f"Sampling seed `{seed}`. Requested {count} attempts per suite.",
         "Open the full trace relative to the input directory before checking a verdict.", "",
+        "Trace SHA-256 hashes", "",
+        *(f"- `{source.path}` `{source.claims['result_file_sha256']}`" for source in sources),
+        "",
     ]
+    sampled_attempts = []
     for suite, cases in sorted(candidates.items()):
         rng = random.Random(f"{seed}:{suite}")
         sample = rng.sample(cases, min(count, len(cases)))
         lines.extend([f"## {suite}", "", f"Selected {len(sample)} of {len(cases)} attempts.", ""])
-        for index, (model, (task, repeat, run_seed), attempt) in enumerate(sample, 1):
+        for index, (model, (task, repeat, sampling_seed), attempt) in enumerate(sample, 1):
             row = attempt.record
             verdict = {key: row[key] for key in ("finish_reason", "score", "error") if key in row}
-            identity = {"model": model, "task": task, "repeat": repeat, "seed": run_seed}
+            identity = {"model": model, "suite": suite, "task": task, "repeat": repeat,
+                        "sampling_seed": sampling_seed}
+            sampled_attempts.append(identity)
             lines.extend([
                 f"### Case {index}", "",
                 "```text",
-                f"Identity {excerpt(identity)}",
+                f"Identity {json.dumps(identity)}",
                 f"Source {excerpt(attempt.source)}",
                 f"Request {excerpt(row.get('request'))}",
-                f"Response {excerpt(row.get('response'))}",
+                *(assistant_excerpts(row) or ["Response null"]),
                 f"Verdict {excerpt(verdict)}",
                 "```", "",
                 "- [ ] Confirm verdict against the task and rubric", "",
                 "Reviewer notes", "",
             ])
 
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
-        temporary = Path(output.name)
+    signoff = {
+        "auditor_script_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "trace_file_sha256s": sorted(source.claims["result_file_sha256"] for source in sources),
+        "sample_seed": seed,
+        "sample_size_per_suite": count,
+        "sampled_attempts": sampled_attempts,
+        "aggregate_audit_result": "passed",
+        "reviewer": None,
+        "date": None,
+        "matched": None,
+        "discrepant": None,
+    }
+    with TemporaryDirectory(dir=path.parent) as directory:
+        draft = Path(directory)
+        local, public = draft / path.name, draft / signoff_path.name
+        local.write_text("\n".join(lines), encoding="utf-8")
+        local.chmod(0o600)
+        public.write_text(json.dumps(signoff, indent=2) + "\n", encoding="utf-8")
+        previous = draft / "previous"
+        if force:
+            if path.exists() or path.is_symlink():
+                previous.hardlink_to(path)
+            local.replace(path)
+        else:
+            path.hardlink_to(local)
         try:
-            output.write("\n".join(lines))
-            output.close()
             if force:
-                temporary.replace(path)
+                public.replace(signoff_path)
             else:
-                try:
-                    path.hardlink_to(temporary)
-                except FileExistsError as exc:
-                    raise ValueError(f"{path} already exists. Use --force to replace it.") from exc
-        finally:
-            temporary.unlink(missing_ok=True)
+                signoff_path.hardlink_to(public)
+        except OSError:
+            if force and (previous.exists() or previous.is_symlink()):
+                previous.replace(path)
+            else:
+                path.unlink()
+            raise
 
 
 def main():
@@ -695,15 +872,16 @@ def main():
     parser.add_argument("--trace-glob", default="**/*.jsonl", help="trace glob relative to input root")
     parser.add_argument("--expected-tasks", type=Path, help="JSON file mapping each suite to its exact task IDs")
     parser.add_argument("--expected-counts", help="comma-separated suite=N counts of distinct tasks")
-    parser.add_argument("--sample", type=int, help="write up to N cases per suite to AUDIT.md beside the summary")
+    parser.add_argument("--sample", type=int, help="write AUDIT.md and AUDIT-SIGNOFF.json for up to N cases per suite")
     parser.add_argument("--sample-seed", type=int, default=42, help="manual sample random seed (default: 42)")
-    parser.add_argument("--force", action="store_true", help="replace an existing AUDIT.md when sampling")
+    parser.add_argument("--force", action="store_true", help="replace existing review files when sampling")
     args = parser.parse_args()
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive")
-    if args.sample is not None and args.summary.name == "AUDIT.md":
-        parser.error("summary and AUDIT.md must be different files")
+    if args.sample is not None and args.summary.name in {"AUDIT.md", "AUDIT-SIGNOFF.json"}:
+        parser.error("summary and review files must be different files")
 
+    warnings = []
     try:
         expected_tasks = read_expected_tasks(args.expected_tasks)
         expected_counts = parse_expected_counts(args.expected_counts)
@@ -711,17 +889,18 @@ def main():
         if diffs := coverage_diffs(groups, expected_tasks, expected_counts):
             raise ValueError("\n".join(diffs))
         metrics = {key: summarize(key[1], group) for key, group in groups.items()}
-        published = parse_record(args.summary.read_text(encoding="utf-8"), args.summary)
-        diffs = compare_publication(published, metrics, groups)
+        # Decimal preserves trailing zeros in published timings.
+        published = parse_record(args.summary.read_text(encoding="utf-8"), args.summary, parse_float=Decimal)
+        diffs = []
+        compare_publication(published, metrics, groups, diffs, warnings)
         if diffs:
             raise ValueError("\n".join(diffs))
-        if args.sample is not None:
-            path = args.summary.with_name("AUDIT.md")
-            write_sample(path, groups, args.sample, args.sample_seed, force=args.force)
-            print(f"Wrote {path}")
-    except (OSError, ValueError, OverflowError) as exc:
+    except (OSError, ValueError, OverflowError, DecimalException) as exc:
         print(f"Audit failed:\n{exc}", file=sys.stderr)
         return 1
+    finally:
+        for warning in warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
 
     for (model, suite), actual in sorted(metrics.items()):
         output = {key: actual[key] for key in (*COUNTS, "categories", *SUM_FIELDS) if key in actual}
@@ -730,6 +909,16 @@ def main():
         print(f"{model}/{suite} {json.dumps(output, sort_keys=True)}")
     total = sum(actual["attempted"] for actual in metrics.values())
     print(f"Audit passed for {total} attempts across {len(metrics)} model/suite groups.")
+    if args.sample is not None:
+        path = args.summary.with_name("AUDIT.md")
+        signoff_path = args.summary.with_name("AUDIT-SIGNOFF.json")
+        try:
+            write_sample(path, signoff_path, args.input_root, groups, args.sample, args.sample_seed,
+                         force=args.force)
+        except (OSError, ValueError) as exc:
+            print(f"Aggregate audit passed. Sample write failed: {exc}", file=sys.stderr)
+            return 3
+        print(f"Wrote {path} and {signoff_path}")
     return 0
 
 

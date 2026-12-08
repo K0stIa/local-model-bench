@@ -1,8 +1,11 @@
 {
-  "completed_models": ["synthetic-alpha", "synthetic-beta"],
+  "completed_models": [
+    "synthetic-alpha",
+    "synthetic-beta"
+  ],
   "pending_models": [],
   "full_attempts": 24,
-  "protocol": "Synthetic audit test fixture",
+  "protocol": "adapted public/synthetic; not official leaderboard scores",
   "raw_traces_published": false,
   "models": {
     "synthetic-alpha": {
@@ -11,59 +14,434 @@
           "attempted": 3,
           "functional": 2,
           "strict": 1,
+          "pass": 2,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 0,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 1,
+          "format_error": 0,
+          "unknown": 0,
+          "pass_at_1_denominator_with_exclusions": 3,
+          "pass_at_1_with_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions": 0.6666666666666666,
+          "length_finishes": 1,
           "transport_or_runner_errors": 0,
-          "categories": {},
           "median_response_wall_s": 0.2,
           "median_decode_tokens_s": 20,
-          "wall_seconds": 0.6,
-          "prompt_tokens": 36,
-          "completion_tokens": 6,
-          "total_tokens": 42,
-          "prompt_ms": 30,
-          "predicted_ms": 150,
           "resource_limit_exits": [],
-          "failed_task_ids": ["HumanEval/903"],
+          "categories": {},
           "provenance": [
             {
-              "result_file_sha256": "e8cb6c13b0717bfa6e514d34b64f5650ff61748ed5dbcb409393f9e2bfb87e83",
+              "result_file_sha256": "a18884359f39a31c186e6aa6c39d6a4ed80c546f51876b24c06e616dd4d70575",
               "attempted": 2,
-              "protocol": "humanevalplus-synthetic-fixture-v1"
+              "git_commit": "48b4506c12f81e38d02a3a059abff55198c60143",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "humanevalplus-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-alpha.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
             },
             {
-              "result_file_sha256": "eec936bdf438ee4fbc7ab744dad45a834f7a392e964d42a8c07b89751140f4bf",
+              "result_file_sha256": "e84a9c6da3ad91d8bd2ecd24b6d639c4409f4621afaef4b1cca1e54abe614165",
               "attempted": 1,
-              "protocol": "humanevalplus-synthetic-fixture-v1"
+              "git_commit": "87e548895b1aa895a857ed2a5d3df7bdb4c1460f",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "humanevalplus-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-alpha.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
             }
-          ]
+          ],
+          "failed_task_ids": [
+            "HumanEval/903"
+          ],
+          "failed_task_statuses": {
+            "HumanEval/903": "truncated"
+          },
+          "tokens": {
+            "attempts": 3,
+            "attempts_with_usage": 3,
+            "attempts_missing_usage": 0,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": 36,
+            "completion_tokens_total": 6,
+            "reasoning_tokens_total": null,
+            "total_tokens": 42,
+            "median_tokens_per_task": 14,
+            "tokens_per_solved_task": 21.0
+          },
+          "time": {
+            "attempts": 3,
+            "attempts_with_wall": 3,
+            "attempts_with_prefill": 3,
+            "attempts_with_decode": 3,
+            "total_wall_s": 0.6,
+            "median_wall_s": 0.2,
+            "time_per_solved_task_s": 0.3,
+            "total_prefill_s": 0.03,
+            "median_prefill_s": 0.01,
+            "prefill_per_solved_task_s": 0.015,
+            "total_decode_s": 0.15,
+            "median_decode_s": 0.05,
+            "decode_per_solved_task_s": 0.075
+          }
         },
         "bfcl": {
           "attempted": 6,
           "functional": 4,
           "strict": 3,
+          "pass": 4,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 0,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 0,
+          "format_error": 0,
+          "unknown": 2,
+          "pass_at_1_denominator_with_exclusions": 6,
+          "pass_at_1_with_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions": 0.6666666666666666,
+          "length_finishes": 0,
           "transport_or_runner_errors": 0,
+          "median_response_wall_s": 0.35,
+          "median_decode_tokens_s": 35.0,
+          "resource_limit_exits": [],
           "categories": {
-            "simple_python": {"attempted": 2, "functional": 1, "strict": 1},
-            "multiple": {"attempted": 1, "functional": 1, "strict": 1},
-            "irrelevance": {"attempted": 1, "functional": 1, "strict": 0},
-            "parallel": {"attempted": 1, "functional": 0, "strict": 0},
-            "parallel_multiple": {"attempted": 1, "functional": 1, "strict": 1}
+            "simple_python": {
+              "attempted": 2,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 2,
+              "pass_at_1_with_exclusions": 0.5,
+              "pass_at_1_without_exclusions": 0.5
+            },
+            "multiple": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "irrelevance": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 0,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "parallel": {
+              "attempted": 1,
+              "functional": 0,
+              "strict": 0,
+              "pass": 0,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 0.0,
+              "pass_at_1_without_exclusions": 0.0
+            },
+            "parallel_multiple": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            }
+          },
+          "provenance": [
+            {
+              "result_file_sha256": "3b0292efe10eb24c710189fb5ca85df0cb3c852550a7dd1e54f613968a2f0948",
+              "attempted": 6,
+              "git_commit": "5941bfd66696230a826596ca71166483ee001d4b",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "bfcl-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-alpha.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
+            }
+          ],
+          "failed_task_ids": [
+            "bfcl_simple_python_902",
+            "bfcl_parallel_901"
+          ],
+          "failed_task_statuses": {
+            "bfcl_simple_python_902": "unknown",
+            "bfcl_parallel_901": "unknown"
+          },
+          "tokens": {
+            "attempts": 6,
+            "attempts_with_usage": 6,
+            "attempts_missing_usage": 0,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": 81,
+            "completion_tokens_total": 21,
+            "reasoning_tokens_total": null,
+            "total_tokens": 102,
+            "median_tokens_per_task": 17.0,
+            "tokens_per_solved_task": 25.5
+          },
+          "time": {
+            "attempts": 6,
+            "attempts_with_wall": 6,
+            "attempts_with_prefill": 6,
+            "attempts_with_decode": 6,
+            "total_wall_s": 2.1,
+            "median_wall_s": 0.35,
+            "time_per_solved_task_s": 0.525,
+            "total_prefill_s": 0.105,
+            "median_prefill_s": 0.0175,
+            "prefill_per_solved_task_s": 0.0262,
+            "total_decode_s": 0.525,
+            "median_decode_s": 0.0875,
+            "decode_per_solved_task_s": 0.1313
           }
         },
         "assist-mini": {
           "attempted": 3,
           "functional": 2,
           "strict": 1,
+          "pass": 2,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 0,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 0,
+          "format_error": 0,
+          "unknown": 1,
+          "pass_at_1_denominator_with_exclusions": 3,
+          "pass_at_1_with_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions": 0.6666666666666666,
+          "length_finishes": 0,
           "transport_or_runner_errors": 0,
+          "median_response_wall_s": 0.2,
+          "median_decode_tokens_s": 20,
+          "resource_limit_exits": [],
           "categories": {
-            "live_read": {"attempted": 2, "functional": 1, "strict": 1},
-            "clarification": {"attempted": 1, "functional": 1, "strict": 0}
+            "live_read": {
+              "attempted": 2,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 2,
+              "pass_at_1_with_exclusions": 0.5,
+              "pass_at_1_without_exclusions": 0.5
+            },
+            "clarification": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 0,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            }
+          },
+          "provenance": [
+            {
+              "result_file_sha256": "04383c70e9934bd810d7dd660b53fd85f34277d11a66bab46ca6d62a77f24f04",
+              "attempted": 3,
+              "git_commit": "ca275041e3107aa54367ce4332e079e75ad66c9b",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "assist-mini-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-alpha.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
+            }
+          ],
+          "failed_task_ids": [
+            "assist-mini/live_read/1"
+          ],
+          "failed_task_statuses": {
+            "assist-mini/live_read/1": "unknown"
+          },
+          "tokens": {
+            "attempts": 3,
+            "attempts_with_usage": 3,
+            "attempts_missing_usage": 0,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": 36,
+            "completion_tokens_total": 6,
+            "reasoning_tokens_total": null,
+            "total_tokens": 42,
+            "median_tokens_per_task": 14,
+            "tokens_per_solved_task": 21.0
+          },
+          "time": {
+            "attempts": 3,
+            "attempts_with_wall": 3,
+            "attempts_with_prefill": 3,
+            "attempts_with_decode": 3,
+            "total_wall_s": 0.6,
+            "median_wall_s": 0.2,
+            "time_per_solved_task_s": 0.3,
+            "total_prefill_s": 0.03,
+            "median_prefill_s": 0.01,
+            "prefill_per_solved_task_s": 0.015,
+            "total_decode_s": 0.15,
+            "median_decode_s": 0.05,
+            "decode_per_solved_task_s": 0.075
           }
         }
       },
-      "bfcl_common_60": 3
+      "bfcl_common_60": 3,
+      "tokens": {
+        "attempts": 12,
+        "attempts_with_usage": 12,
+        "attempts_missing_usage": 0,
+        "attempts_with_reasoning": 0,
+        "prompt_tokens_total": 153,
+        "completion_tokens_total": 33,
+        "reasoning_tokens_total": null,
+        "total_tokens": 186,
+        "median_tokens_per_task": 15.0,
+        "tokens_per_solved_task": 23.25
+      },
+      "time": {
+        "attempts": 12,
+        "attempts_with_wall": 12,
+        "attempts_with_prefill": 12,
+        "attempts_with_decode": 12,
+        "total_wall_s": 3.3,
+        "median_wall_s": 0.25,
+        "time_per_solved_task_s": 0.4125,
+        "total_prefill_s": 0.165,
+        "median_prefill_s": 0.0125,
+        "prefill_per_solved_task_s": 0.0206,
+        "total_decode_s": 0.825,
+        "median_decode_s": 0.0625,
+        "decode_per_solved_task_s": 0.1031
+      }
     },
     "synthetic-beta": {
       "suites": {
@@ -71,43 +449,420 @@
           "attempted": 3,
           "functional": 1,
           "strict": 0,
+          "pass": 1,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 1,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 0,
-          "transport_or_runner_errors": 1,
-          "categories": {},
-          "median_response_wall_s": 0.15,
-          "median_decode_tokens_s": 15,
+          "format_error": 1,
+          "unknown": 0,
+          "pass_at_1_denominator_with_exclusions": 2,
+          "pass_at_1_with_exclusions": 0.5,
+          "pass_at_1_without_exclusions": 0.3333333333333333,
+          "length_finishes": 0,
+          "transport_or_runner_errors": 0,
+          "median_response_wall_s": 0.2,
+          "median_decode_tokens_s": 12,
           "resource_limit_exits": [
-            {"task": "HumanEval/902", "returncode": 137, "wall_s": 60.05, "wall_timeout": false}
+            {
+              "task": "HumanEval/902",
+              "status": "timeout_cpu",
+              "returncode": 137,
+              "wall_s": 60.05,
+              "wall_timeout": false
+            }
           ],
-          "failed_task_ids": ["HumanEval/902", "HumanEval/903"]
+          "categories": {},
+          "provenance": [
+            {
+              "result_file_sha256": "6bf1cea6633bfdf8a448e0592a3dfaa37b3b7bec51dae9dec4b687068965dacc",
+              "attempted": 3,
+              "git_commit": "87e548895b1aa895a857ed2a5d3df7bdb4c1460f",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "humanevalplus-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-beta.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
+            }
+          ],
+          "failed_task_ids": [
+            "HumanEval/902",
+            "HumanEval/903"
+          ],
+          "failed_task_statuses": {
+            "HumanEval/902": "timeout_cpu",
+            "HumanEval/903": "format_error"
+          },
+          "tokens": {
+            "attempts": 3,
+            "attempts_with_usage": 2,
+            "attempts_missing_usage": 1,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": null,
+            "completion_tokens_total": null,
+            "reasoning_tokens_total": null,
+            "total_tokens": null,
+            "median_tokens_per_task": null,
+            "tokens_per_solved_task": null
+          },
+          "time": {
+            "attempts": 3,
+            "attempts_with_wall": 3,
+            "attempts_with_prefill": 2,
+            "attempts_with_decode": 2,
+            "total_wall_s": 0.6,
+            "median_wall_s": 0.2,
+            "time_per_solved_task_s": 0.6,
+            "total_prefill_s": null,
+            "median_prefill_s": null,
+            "prefill_per_solved_task_s": null,
+            "total_decode_s": null,
+            "median_decode_s": null,
+            "decode_per_solved_task_s": null
+          }
         },
         "bfcl": {
           "attempted": 6,
           "functional": 4,
           "strict": 4,
+          "pass": 4,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 0,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 0,
+          "format_error": 0,
+          "unknown": 2,
+          "pass_at_1_denominator_with_exclusions": 6,
+          "pass_at_1_with_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions": 0.6666666666666666,
+          "length_finishes": 0,
           "transport_or_runner_errors": 0,
+          "median_response_wall_s": 0.35,
+          "median_decode_tokens_s": 35.0,
+          "resource_limit_exits": [],
           "categories": {
-            "simple_python": {"attempted": 2, "functional": 2, "strict": 2},
-            "multiple": {"attempted": 1, "functional": 0, "strict": 0},
-            "irrelevance": {"attempted": 1, "functional": 1, "strict": 1},
-            "parallel": {"attempted": 1, "functional": 1, "strict": 1},
-            "parallel_multiple": {"attempted": 1, "functional": 0, "strict": 0}
+            "simple_python": {
+              "attempted": 2,
+              "functional": 2,
+              "strict": 2,
+              "pass": 2,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 2,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "multiple": {
+              "attempted": 1,
+              "functional": 0,
+              "strict": 0,
+              "pass": 0,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 0.0,
+              "pass_at_1_without_exclusions": 0.0
+            },
+            "irrelevance": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "parallel": {
+              "attempted": 1,
+              "functional": 1,
+              "strict": 1,
+              "pass": 1,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "parallel_multiple": {
+              "attempted": 1,
+              "functional": 0,
+              "strict": 0,
+              "pass": 0,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 0.0,
+              "pass_at_1_without_exclusions": 0.0
+            }
+          },
+          "provenance": [
+            {
+              "result_file_sha256": "e887f2af931faaf4a6ad9c432e1e40ad365692a5438b097998a70c5e07aa1bc4",
+              "attempted": 6,
+              "git_commit": "5941bfd66696230a826596ca71166483ee001d4b",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "bfcl-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-beta.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
+            }
+          ],
+          "failed_task_ids": [
+            "bfcl_multiple_901",
+            "bfcl_parallel_multiple_901"
+          ],
+          "failed_task_statuses": {
+            "bfcl_multiple_901": "unknown",
+            "bfcl_parallel_multiple_901": "unknown"
+          },
+          "tokens": {
+            "attempts": 6,
+            "attempts_with_usage": 6,
+            "attempts_missing_usage": 0,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": 81,
+            "completion_tokens_total": 21,
+            "reasoning_tokens_total": null,
+            "total_tokens": 102,
+            "median_tokens_per_task": 17.0,
+            "tokens_per_solved_task": 25.5
+          },
+          "time": {
+            "attempts": 6,
+            "attempts_with_wall": 6,
+            "attempts_with_prefill": 6,
+            "attempts_with_decode": 6,
+            "total_wall_s": 2.1,
+            "median_wall_s": 0.35,
+            "time_per_solved_task_s": 0.525,
+            "total_prefill_s": 0.105,
+            "median_prefill_s": 0.0175,
+            "prefill_per_solved_task_s": 0.0262,
+            "total_decode_s": 0.525,
+            "median_decode_s": 0.0875,
+            "decode_per_solved_task_s": 0.1313
           }
         },
         "assist-mini": {
           "attempted": 3,
           "functional": 2,
           "strict": 2,
+          "pass": 2,
+          "wrong_answer": 0,
+          "runtime_error": 0,
+          "timeout_cpu": 0,
+          "timeout_wall": 0,
+          "oom": 0,
+          "infra_error": 0,
           "truncated": 0,
+          "format_error": 0,
+          "unknown": 1,
+          "pass_at_1_denominator_with_exclusions": 3,
+          "pass_at_1_with_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions": 0.6666666666666666,
+          "length_finishes": 0,
           "transport_or_runner_errors": 0,
+          "median_response_wall_s": 0.2,
+          "median_decode_tokens_s": 10,
+          "resource_limit_exits": [],
           "categories": {
-            "live_read": {"attempted": 2, "functional": 2, "strict": 2},
-            "clarification": {"attempted": 1, "functional": 0, "strict": 0}
+            "live_read": {
+              "attempted": 2,
+              "functional": 2,
+              "strict": 2,
+              "pass": 2,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 0,
+              "pass_at_1_denominator_with_exclusions": 2,
+              "pass_at_1_with_exclusions": 1.0,
+              "pass_at_1_without_exclusions": 1.0
+            },
+            "clarification": {
+              "attempted": 1,
+              "functional": 0,
+              "strict": 0,
+              "pass": 0,
+              "wrong_answer": 0,
+              "runtime_error": 0,
+              "timeout_cpu": 0,
+              "timeout_wall": 0,
+              "oom": 0,
+              "infra_error": 0,
+              "truncated": 0,
+              "format_error": 0,
+              "unknown": 1,
+              "pass_at_1_denominator_with_exclusions": 1,
+              "pass_at_1_with_exclusions": 0.0,
+              "pass_at_1_without_exclusions": 0.0
+            }
+          },
+          "provenance": [
+            {
+              "result_file_sha256": "c774c5397a2bd34d0733c6b4ddc7da61b91e43da38a35ca5eae9ca8f1905f492",
+              "attempted": 3,
+              "git_commit": "ca275041e3107aa54367ce4332e079e75ad66c9b",
+              "source_sha256": "5ea69c71f3bf48ac21e3aad86eeb3a2eb5df31610a1bfb4ef6c4a4b42a2f2dca",
+              "protocol": "assist-mini-synthetic-fixture-v1",
+              "request_timeout_s": 120,
+              "profile": {
+                "temperature": 0,
+                "seed": 42,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              },
+              "runtime": {
+                "model_file": "synthetic-beta.gguf",
+                "size_bytes": 1234,
+                "sandbox": {
+                  "cpu_s": 60,
+                  "network": false
+                }
+              }
+            }
+          ],
+          "failed_task_ids": [
+            "assist-mini/clarification/0"
+          ],
+          "failed_task_statuses": {
+            "assist-mini/clarification/0": "unknown"
+          },
+          "tokens": {
+            "attempts": 3,
+            "attempts_with_usage": 0,
+            "attempts_missing_usage": 3,
+            "attempts_with_reasoning": 0,
+            "prompt_tokens_total": null,
+            "completion_tokens_total": null,
+            "reasoning_tokens_total": null,
+            "total_tokens": null,
+            "median_tokens_per_task": null,
+            "tokens_per_solved_task": null
+          },
+          "time": {
+            "attempts": 3,
+            "attempts_with_wall": 3,
+            "attempts_with_prefill": 0,
+            "attempts_with_decode": 0,
+            "total_wall_s": 0.6,
+            "median_wall_s": 0.2,
+            "time_per_solved_task_s": 0.3,
+            "total_prefill_s": null,
+            "median_prefill_s": null,
+            "prefill_per_solved_task_s": null,
+            "total_decode_s": null,
+            "median_decode_s": null,
+            "decode_per_solved_task_s": null
           }
         }
       },
-      "bfcl_common_60": 3
+      "bfcl_common_60": 3,
+      "tokens": {
+        "attempts": 12,
+        "attempts_with_usage": 8,
+        "attempts_missing_usage": 4,
+        "attempts_with_reasoning": 0,
+        "prompt_tokens_total": null,
+        "completion_tokens_total": null,
+        "reasoning_tokens_total": null,
+        "total_tokens": null,
+        "median_tokens_per_task": null,
+        "tokens_per_solved_task": null
+      },
+      "time": {
+        "attempts": 12,
+        "attempts_with_wall": 12,
+        "attempts_with_prefill": 8,
+        "attempts_with_decode": 8,
+        "total_wall_s": 3.3,
+        "median_wall_s": 0.25,
+        "time_per_solved_task_s": 0.4714,
+        "total_prefill_s": null,
+        "median_prefill_s": null,
+        "prefill_per_solved_task_s": null,
+        "total_decode_s": null,
+        "median_decode_s": null,
+        "decode_per_solved_task_s": null
+      }
     }
   }
 }
