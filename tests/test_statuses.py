@@ -284,7 +284,7 @@ class ProtocolStatusTests(unittest.TestCase):
         msg = {'tool_calls': [{'type': 'function', 'function': {'name': 'f', 'arguments': '{"x":1}'}}]}
         with patch('bench.bfcl.ast_checker', side_effect=TypeError('boom')):
             score = bfcl.grade(task, msg)
-        self.assertEqual(score['status'], 'wrong_answer')
+        self.assertEqual(score['status'], 'unknown')
         self.assertEqual(score['official_ast_error']['type'], 'checker_exception')
         self.assertFalse(score['functional_pass'])
 

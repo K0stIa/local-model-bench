@@ -167,8 +167,9 @@ def grade(task, message):
         # Preserve the legacy verdict without making the AST verdict depend on it.
         pass
     # The checker walks model-controlled values. An exception there must not
-    # stop a long unattended run, so it fails the attempt with an auditable
-    # reason instead of becoming infra_error.
+    # stop a long unattended run, but it may also be a port bug, so it is
+    # recorded as `unknown` (visible in every status count, still in the
+    # pass@1 denominator) with an auditable reason rather than infra_error.
     try:
         checked = ast_checker(descriptions, [{name: args} for name, args in calls], answers, category)
     except (RecursionError, OverflowError):
@@ -176,7 +177,7 @@ def grade(task, message):
             'type': 'argument_range', 'details': ['Argument nesting or numeric value exceeds checker limits.'],
         })
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration) as exc:
-        return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
+        return dict(result, status=Status.UNKNOWN, official_ast_error={
             'type': 'checker_exception', 'details': [type(exc).__name__ + ': ' + str(exc)[:200]],
         })
 
