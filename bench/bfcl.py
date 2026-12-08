@@ -116,6 +116,24 @@ def _all_match(calls, expected):
     return all(visit(i, set()) for i in range(len(calls)))
 
 
+def _has_undecodable_arguments(raw_calls):
+    """True when plain json.loads, as upstream uses, fails on some call's arguments.
+
+    Duplicate keys and NaN/Infinity decode with plain json.loads, so they do not count.
+    """
+    for call in raw_calls:
+        function = call.get('function') if isinstance(call, dict) else None
+        arguments = function.get('arguments') if isinstance(function, dict) else None
+        if isinstance(arguments, str) and len(arguments) <= 1024 * 1024:
+            try:
+                json.loads(arguments)
+            except json.JSONDecodeError:
+                return True
+            except (ValueError, RecursionError):
+                pass
+    return False
+
+
 def grade(task, message):
     """Never evaluate response text, invoke a function, or access external services."""
     result = {'functional_pass': False, 'strict_pass': False, 'status': Status.FORMAT_ERROR,
@@ -129,8 +147,13 @@ def grade(task, message):
             raw_calls = []
         if not isinstance(raw_calls, list) or len(raw_calls) > 100:
             return result
+        if task.get('category') == 'irrelevance' and _has_undecodable_arguments(raw_calls):
+            # Upstream decodes every call's arguments with json.loads before any
+            # check. When one raises, its relevance runner sees no function call,
+            # which passes irrelevance regardless of the other calls.
+            return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
+                        official_ast_error=None)
         calls = []
-        arguments_decoded = True
         for call in raw_calls:
             if call.get('type') != 'function':
                 return result
@@ -139,14 +162,8 @@ def grade(task, message):
             arguments = function['arguments']
             if not isinstance(name, str) or not isinstance(arguments, str) or len(arguments) > 1024 * 1024:
                 return result
-            try:
-                args = json.loads(arguments, object_pairs_hook=_unique_object,
-                                  parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
-            except json.JSONDecodeError:
-                # Upstream's json.loads would fail here too. Duplicate keys and
-                # NaN/Infinity raise plain ValueError: upstream would decode those.
-                arguments_decoded = False
-                break
+            args = json.loads(arguments, object_pairs_hook=_unique_object,
+                              parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
             if not isinstance(args, dict):
                 return result
             mapping = task.get('name_mapping')
@@ -157,14 +174,6 @@ def grade(task, message):
                 })
             calls.append(((mapping or {}).get(name, name), args))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
-        return result
-    if not arguments_decoded:
-        # Upstream decodes tool-call arguments with json.loads before checking. When
-        # that raises, its relevance runner counts the response as containing no
-        # function call, which passes irrelevance and fails every other category.
-        if task.get('category') == 'irrelevance':
-            return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
-                        official_ast_error=None)
         return result
 
     # Missing task data is a harness problem (infra_error, which stops the run).

@@ -204,6 +204,15 @@ class BFCLTests(unittest.TestCase):
                 message = native_message([('f', {})])
                 message['tool_calls'][0]['function']['arguments'] = arguments
                 self.assertFalse(bfcl.grade(task, message)['official_ast_pass'])
+        # Call order must not matter: an unknown name or non-object arguments before
+        # the undecodable call still leave upstream with no decoded call.
+        task['name_mapping'] = {'f': 'f'}
+        for first in (('unknown', {'x': 1}), ('f', [])):
+            message = native_message([first, ('f', {})])
+            message['tool_calls'][1]['function']['arguments'] = '{"x": '
+            for calls in (message['tool_calls'], message['tool_calls'][::-1]):
+                with self.subTest(first=first[0], order=calls[0]['function']['name']):
+                    self.assertTrue(bfcl.grade(task, dict(message, tool_calls=calls))['official_ast_pass'])
         relevant = fixture_task([{'f': {'x': [1]}}], {'x': {'type': 'integer'}}, ['x'])
         score = bfcl.grade(relevant, broken)
         self.assertFalse(score['official_ast_pass'])
