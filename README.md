@@ -5,7 +5,7 @@ Reproducible local benchmarks for coding, tool calling and interpretation of syn
 ## Included suites
 
 - `custom`: 9 coding tasks (168 edge cases) and 10 structured agent scenarios. Specifications originate from the November 6, 2026 experiment; an ambiguous availability question was replaced with explicit device mapping. Current prompts and response fields are English-only.
-- `humaneval`: 164 official OpenAI HumanEval tasks (MIT), with pinned commit and SHA256 in `data/humaneval/PROVENANCE.json`. `--limit 10 --seed 42` selects a deterministic smoke subset, **not official HumanEval pass@1**. We request complete functions through chat rather than raw completions; the full suite also uses an adapted protocol.
+- `humaneval`: 164 official OpenAI HumanEval tasks (MIT), with pinned commit and SHA256 in `data/humaneval/PROVENANCE.json`. `--limit 10 --selection-seed 42` selects a deterministic smoke subset, **not official HumanEval pass@1**. We request complete functions through chat rather than raw completions; the full suite also uses an adapted protocol.
 - Aggregate historical report: `results/legacy-20261106/REPORT.md`. Raw requests, responses, tool transcripts and detailed grading JSON remain local and are not published. Historical conditions differ from the current harness. Legacy sources are stored as `.py.txt`, not recommended executors; their prompts have been adapted to English, so they are not exact historical reproductions.
 - Fail-closed `bubblewrap` sandbox for generated code: separate PID/network/user namespaces, no home filesystem, read-only root/system libraries, 16 MiB tmpfs, and CPU/RAM/output/time/process limits. This is defense in depth, not a VM or protection guaranteed against kernel exploits.
 
@@ -24,18 +24,36 @@ Start a separate local OpenAI-compatible llama-server with `--host 127.0.0.1 --s
 ```sh
 python3 -m bench run \
   --endpoint http://127.0.0.1:18081/v1 --model MODEL_ALIAS \
-  --suite custom --limit 19 --seed 42 \
+  --suite custom --limit 19 --selection-seed 42 \
   --profile profiles/native-default.json \
   --timeout 180 --budget 1800 --output results/MODEL-custom.jsonl
 python3 -m bench run \
   --endpoint http://127.0.0.1:18081/v1 --model MODEL_ALIAS \
-  --suite humaneval --limit 10 --seed 42 \
+  --suite humaneval --limit 10 --selection-seed 42 \
   --profile profiles/native-default.json \
   --timeout 180 --budget 1200 --output results/MODEL-humaneval10.jsonl
 python3 -m bench report results/MODEL-custom.jsonl
 ```
 
-`--dry-run` prints selected tasks without network access or generation. `--task ID` selects a specific task. `--repeat 3` preserves every attempt rather than selecting the best. Output files use exclusive creation; existing runs are not overwritten.
+`--task ID` selects a specific task. `--repeat 3` preserves every attempt rather than selecting the best. Output files use exclusive creation; existing runs are not overwritten.
+
+## Sampling seeds and repeats
+
+`--selection-seed` controls the ordered subset selected by `--limit` and defaults to 42. `--sampling-seeds` takes a comma-separated list of distinct integers from 0 to 2^32−2. Negative seeds and 4294967295 are rejected because llama.cpp treats `-1`/`0xFFFFFFFF` as a random seed, which would make the attempt irreproducible. If the flag is omitted, the sampling seed comes from the profile or defaults to 42. `--repeat` defaults to 1 and runs each task and sampling-seed pair that many times. Repeats reuse the specified seeds, so use different sampling seeds to test answer variation.
+
+Use `profiles/sampled-t07.json` with a compatible endpoint for a sampling run. It uses temperature 0.7, `top_p=0.95` to keep a nucleus of likely tokens, and `top_k=40` to cap the candidate pool. The sampler settings are explicit so the run does not depend on the server's defaults for those parameters. The profile sets no `chat_template_kwargs`. When comparing against a non-thinking control such as `twil-nonthinking-2048.json`, add the same `chat_template_kwargs` in a copy of the profile so that only the sampling changes. Use an existing temperature-0 profile, such as `profiles/standard-2048.json`, for the control.
+
+```sh
+python3 -B -m bench run \
+  --endpoint http://127.0.0.1:18081/v1 --model MODEL_ALIAS \
+  --suite bfcl --limit 20 --selection-seed 42 --sampling-seeds 1,2,3 \
+  --profile profiles/sampled-t07.json --output results/MODEL-bfcl-sampled.jsonl \
+  --dry-run
+```
+
+`--dry-run` lists the selected tasks, sampling seeds, repeat count, and total attempts without contacting the endpoint or writing output. The example plans 60 attempts. Omit `--dry-run` to run them. The JSONL manifest records `selection_seed` and `sampling_seeds`. Each result records `sampling_seed` and the zero-based `repeat`, and its request uses that sampling seed.
+
+`--seed` is deprecated. It keeps its historical meaning: it controls task selection only, and the request seed comes from the profile or the default of 42. It cannot be combined with `--selection-seed` or `--sampling-seeds`.
 
 ## Tokens and task time
 
@@ -89,6 +107,8 @@ Use the [statistical comparison protocol and sample-size tables](docs/STATISTICS
 Each result row includes `score.status`. The report counts every status and prints pass@1
 with and without infrastructure errors and confirmed timeouts in the denominator. See the
 [status definitions and report fields](docs/PUBLIC_BENCHMARKS.md#attempt-statuses).
+
+Use `--require-full-manifest` to require complete provenance before the runner contacts the server. Existing commands still accept partial or absent `--runtime-manifest` files and warn on stderr. The runner records dataset hashes, request settings, and a sampling seed for each planned attempt. See the [run manifest guide](docs/RUN_MANIFEST.md) for the operator-side hash builder, required settings, and schema.
 
 Record GGUF URL/revision/hash/quantization, runtime version, backend, context, GPU offload, KV types, sampling, max_tokens and reasoning mode. Copy only an allowlist of parameters, never entire private configuration. Local JSONL output contains exact requests/responses, profile, IDs, seed, timing, commit/dirty flag and harness source SHA256. `--runtime-manifest sanitized.json` embeds a separate manifest and its SHA256; runtime provenance is null without it. Keep an additional `runtime-manifest.json` beside each run. Audit results before any publication.
 

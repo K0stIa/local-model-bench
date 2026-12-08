@@ -61,6 +61,8 @@ def audit(root):
                 manifest = rows[0]
                 assert manifest['type'] == 'manifest'
                 assert manifest['seed'] == 42 and manifest['repeat'] == 1
+                assert manifest.get('selection_seed', 42) == 42
+                assert manifest.get('sampling_seeds', [42]) == [42]
                 runtime, profile = manifest['runtime_manifest'], manifest['profile']
                 expected_profile = ({'temperature': 0, 'seed': 42, 'max_tokens': 4096, 'reasoning_effort': 'low'}
                                     if name == 'gptoss20' else {'temperature': 0, 'seed': 42, 'max_tokens': 2048, 'chat_template_kwargs': {'enable_thinking': False}})
@@ -69,6 +71,7 @@ def audit(root):
                 for row in part:
                     task = tasks[row['task']]
                     assert row['repeat'] == 0
+                    assert row.get('sampling_seed', 42) == 42
                     assert row['request'] == build_body(name, task, profile)
                     if 'error' not in row:
                         assert pathlib.Path(row['response']['model']).name == runtime['model_file']

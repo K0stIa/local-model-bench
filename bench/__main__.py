@@ -1,19 +1,23 @@
 """Local-only model benchmark. Generated code runs in bubblewrap."""
 import argparse
 import datetime
-import hashlib
+import itertools
 import json
 import pathlib
 import platform
+import sys
 import time
 
-from .client import build_body, complete, count_tokens, ensure_idle, validate_endpoint
+from .client import DEFAULT_SAMPLING_SEED, build_body, complete, count_tokens, ensure_idle, generation_settings, validate_endpoint
 from .core import select_tasks
+from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
 from .metadata import git_state, source_digest
 from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
 from .status import Status, status_metrics
 from .suites import grade, load_suite
 
+# 0xFFFFFFFF is llama.cpp's LLAMA_DEFAULT_SEED (random), so it is excluded too.
+MAX_SAMPLING_SEED = 2**32 - 2
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
@@ -35,6 +39,20 @@ def _report(path):
     print(json.dumps(payload, indent=2))
 
 
+def _parse_sampling_seeds(value):
+    try:
+        seeds = [int(part) for part in value.split(',')]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('expected a comma-separated list of integers') from exc
+    if len(set(seeds)) != len(seeds):
+        raise argparse.ArgumentTypeError('sampling seeds must be unique')
+    # llama.cpp treats a negative seed (e.g. -1) as "pick a random seed", which
+    # would make the attempt irreproducible.
+    if any(not 0 <= seed <= MAX_SAMPLING_SEED for seed in seeds):
+        raise argparse.ArgumentTypeError(f'sampling seeds must be integers from 0 to {MAX_SAMPLING_SEED}')
+    return seeds
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description='Local-only model benchmark; generated code runs in bubblewrap')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -43,7 +61,15 @@ def _parse_args(argv=None):
     run.add_argument('--model', required=True)
     run.add_argument('--suite', choices=SUITES, default='custom')
     run.add_argument('--limit', type=int, default=20)
-    run.add_argument('--seed', type=int, default=42)
+    run.add_argument(
+        '--seed', type=int,
+        help='Legacy seed (deprecated). Selects tasks and supplies the missing seed when paired with a split seed flag.',
+    )
+    run.add_argument('--selection-seed', type=int, help='Seed for task selection (default: 42)')
+    run.add_argument(
+        '--sampling-seeds', type=_parse_sampling_seeds, metavar='SEED[,SEED...]',
+        help='Comma-separated sampling seeds (default: profile seed or 42)',
+    )
     run.add_argument('--repeat', type=int, default=1)
     run.add_argument('--profile', type=pathlib.Path, required=True)
     run.add_argument('--output', type=pathlib.Path, required=True)
@@ -51,6 +77,8 @@ def _parse_args(argv=None):
     run.add_argument('--budget', type=float, default=1200)
     run.add_argument('--task', action='append', help='Exact task id, repeat to choose multiple')
     run.add_argument('--runtime-manifest', type=pathlib.Path, help='Sanitized JSON manifest: GGUF hash/revision, runtime and server flags')
+    run.add_argument('--require-full-manifest', action='store_true',
+                     help='Reject incomplete run provenance before contacting the endpoint')
     run.add_argument('--dry-run', action='store_true')
     run.add_argument(
         '--estimate-tokens',
@@ -61,19 +89,28 @@ def _parse_args(argv=None):
     listing.add_argument('--suite', choices=SUITES, default='custom')
     report = sub.add_parser('report')
     report.add_argument('path', type=pathlib.Path)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.error = parser.error
+    return args
 
 
 def _preflight(tasks):
+    """Probe the sandbox and return the interpreter/NumPy versions it reports."""
     # Import at call time so the sandbox probe can patch bench.sandbox.execute,
     # and so list/report do not load the execution helper.
     if not any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks):
-        return
+        return {}
     from .sandbox import execute
-    probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if any(task['kind'] == 'humanevalplus' for task in tasks) else 'assert True'
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
+    probe = 'import numpy as np\nassert np.allclose([1.0],[1.0])' if uses_numpy else 'assert True'
+    probe += '\nimport platform\nprint("sandbox_python", platform.python_version())'
+    if uses_numpy:
+        probe += '\nprint("numpy", np.__version__)'
     check = execute(probe)
     if not check['passed']:
         raise RuntimeError('Sandbox preflight failed: ' + check.get('stderr', ''))
+    return dict(line.split(' ', 1) for line in check.get('stdout', '').splitlines()
+                if line.startswith(('sandbox_python ', 'numpy ')))
 
 
 def _estimate(endpoint, timeout, messages, assistant_message):
@@ -104,6 +141,21 @@ def _record_failure(record, started):
     record['request_accounts'] = account['requests_detail']
 
 
+def _resolve_seeds(args, profile):
+    """Return (selection seed, sampling seeds).
+
+    The deprecated --seed keeps its historical meaning (task selection only;
+    the request seed comes from the profile) and cannot be combined with the
+    split flags, so adding a flag never silently changes the request seed.
+    """
+    if args.seed is not None and (args.selection_seed is not None or args.sampling_seeds is not None):
+        args.error('--seed is deprecated and cannot be combined with --selection-seed/--sampling-seeds')
+    selection_seed = next((s for s in (args.selection_seed, args.seed) if s is not None), 42)
+    if args.sampling_seeds is not None:
+        return selection_seed, args.sampling_seeds
+    return selection_seed, [profile.get('seed', DEFAULT_SAMPLING_SEED)]
+
+
 def _run(args):
     tasks = load_suite(args.suite)
     if args.task:
@@ -113,68 +165,111 @@ def _run(args):
         if missing:
             raise ValueError('Unknown task ids: ' + str(missing))
         tasks = [task for task in tasks if task['id'] in wanted]
-    tasks = select_tasks(tasks, args.limit, args.seed)
     if args.repeat < 1 or args.timeout <= 0 or args.budget <= 0:
         raise ValueError('repeat/timeout/budget must be positive')
     endpoint = validate_endpoint(args.endpoint)
     profile = json.loads(args.profile.read_text())
+    selection_seed, sampling_seeds = _resolve_seeds(args, profile)
+    tasks = select_tasks(tasks, args.limit, selection_seed)
     for task in tasks:
         build_body(args.model, task, profile)
+    runtime = runtime_sha256 = None
+    if not args.dry_run or args.require_full_manifest:
+        try:
+            runtime, runtime_sha256 = load_runtime_manifest(args.runtime_manifest)
+        except (OSError, ValueError) as error:
+            args.error(f'cannot read --runtime-manifest: {error}')
+        if args.require_full_manifest:
+            if args.runtime_manifest is None:
+                args.error('incomplete run manifest: --require-full-manifest needs --runtime-manifest')
+            errors = runtime_errors(runtime)
+            if errors:
+                args.error('incomplete run manifest in --runtime-manifest: ' + ', '.join(errors))
     if args.dry_run:
         print(json.dumps({
             'model': args.model,
             'tasks': [task['id'] for task in tasks],
+            'selection_seed': selection_seed,
+            'sampling_seeds': sampling_seeds,
             'repeat': args.repeat,
+            'attempts': len(tasks) * len(sampling_seeds) * args.repeat,
             'profile': profile,
             'endpoint': endpoint,
         }, indent=2))
         return
     # Fail closed before spending inference time on an unusable execution backend.
-    _preflight(tasks)
-    ensure_idle(endpoint)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    versions = _preflight(tasks)
+    uses_sandbox = any(task['kind'] in ('code', 'humaneval', 'humanevalplus') for task in tasks)
+    uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
     root = pathlib.Path(__file__).resolve().parent.parent
-    runtime = json.loads(args.runtime_manifest.read_text()) if args.runtime_manifest else None
+    task_ids = [task['id'] for task in tasks]
+    # Effective request settings. With several sampling seeds the seed varies per
+    # attempt, so `generation.seed` is null and `attempts[].seed` is authoritative.
+    generation = generation_settings({**profile, 'seed': sampling_seeds[0]})
+    if len(sampling_seeds) > 1:
+        generation['seed'] = None
     protocol = tasks[0].get('protocol', args.suite + '-chat-v1') if tasks else args.suite + '-chat-v1'
     manifest = {
         'type': 'manifest',
+        'manifest_version': 1,
         'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'model': args.model,
         'endpoint': endpoint,
         'suite': args.suite,
-        'task_ids': [task['id'] for task in tasks],
+        'task_ids': task_ids,
         'profile': profile,
-        'seed': args.seed,
+        'seed': selection_seed,
+        'selection_seed': selection_seed,
+        'sampling_seeds': sampling_seeds,
         'repeat': args.repeat,
         'timeout': args.timeout,
         'budget': args.budget,
+        'generation': generation,
+        'attempts': [{'task': task_id, 'repeat': repeat, 'seed': sampling_seed}
+                     for repeat in range(args.repeat)
+                     for sampling_seed, task_id in itertools.product(sampling_seeds, task_ids)],
+        'dataset_sha256': dataset_digests(root),
         'python': platform.python_version(),
+        'sandbox_python': versions.get('sandbox_python'),
+        'numpy': versions.get('numpy'),
         'platform': platform.platform(),
         **git_state(root),
         'source_sha256': source_digest(root),
         'runtime_manifest': runtime,
-        'runtime_manifest_sha256': hashlib.sha256(args.runtime_manifest.read_bytes()).hexdigest() if args.runtime_manifest else None,
+        'runtime_manifest_sha256': runtime_sha256,
         'protocol': protocol,
     }
+    errors = schema_errors(manifest, SCHEMA)
+    for needed, key in ((uses_sandbox, 'sandbox_python'), (uses_numpy, 'numpy')):
+        if needed and manifest[key] is None:
+            errors.append(f'manifest.{key} version missing from sandbox preflight')
+    if errors:
+        message = 'incomplete run manifest: ' + ', '.join(errors)
+        if args.require_full_manifest:
+            args.error(message)
+        print('warning: ' + message, file=sys.stderr)
+    ensure_idle(endpoint)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with args.output.open('x') as handle:
+    with args.output.open('x', encoding='utf-8') as handle:
         def emit(record):
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
             handle.flush()
 
         emit(manifest)
         for repeat in range(args.repeat):
-            for task in tasks:
+            for sampling_seed, task in itertools.product(sampling_seeds, tasks):
                 if time.monotonic() - started >= args.budget:
                     emit({'type': 'stop', 'reason': 'time_budget'})
                     return
                 prior = ensure_idle(endpoint)
-                body = build_body(args.model, task, profile)
+                body = build_body(args.model, task, {**profile, 'seed': sampling_seed})
                 tick = time.monotonic()
                 record = {
                     'type': 'result',
                     'model': args.model,
                     'task': task['id'],
+                    'sampling_seed': sampling_seed,
                     'repeat': repeat,
                     'loaded_before': prior,
                     'request': body,
@@ -212,6 +307,7 @@ def _run(args):
                 emit(record)
                 progress = {
                     'task': record.get('task'),
+                    'sampling_seed': sampling_seed,
                     'repeat': record.get('repeat'),
                     'wall_s': record.get('wall_s'),
                     'total_tokens': record.get('tokens', {}).get('total_tokens'),
