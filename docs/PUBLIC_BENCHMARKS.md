@@ -104,6 +104,19 @@ finish reason was `length`, even if their attempt status is `infra_error`.
   stay in the denominator.
 - A zero denominator is reported as JSON `null`. Both rates are fractions from 0 to 1.
 
+Each pass@1 rate has a companion JSON key with the suffix `_wilson_95`.
+It contains `[low, high]` or `null` for a zero denominator.
+`scripts/summarize_expanded.py` includes these bounds per suite and category,
+with `functional_wilson_95` and `strict_wilson_95` based on all attempts in
+that suite or category. The fixed 100-case BFCL sample has 20 cases per category.
+
+Use `python3 -m bench report RUN.jsonl --format markdown` to display both pass@1
+rates as `p [lo; hi]`. Use
+`python3 scripts/summarize_expanded.py --input-root LOCAL_TRACE_ROOT --output REPORT.md --format markdown`
+for the suite and category tables. Markdown shows fractions to four decimal
+places and uses `n/a` for a zero denominator. Both commands default to JSON.
+See the [Wilson score interval method](STATISTICS.md#wilson-score-intervals-for-reported-proportions).
+
 Legacy JSONL uses recorded pass flags, truncation, errors, and available execution evidence
 to infer a status. Rows with insufficient evidence count as `unknown`. Legacy HumanEval+ rows
 (those with `input_cases`) lack `cpu_limit_s`. They use that grader's fixed 60 s CPU limit, so

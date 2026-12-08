@@ -39,7 +39,7 @@ available for audit and review.
    Other unverified fields appear as warnings. The auditor allows the top-level
    `protocol`, `raw_traces_published`, and `pending_models` metadata.
    The auditor does not parse `REPORT.md`. Manually compare its counts and
-   rounded timings with the audited JSON.
+   Wilson bounds, and rounded timings with the audited JSON.
 3. Open `results/<run>/AUDIT.md` locally. It lists the input directory and the
    SHA-256 hash of each trace file. Each sample contains a request, an excerpt
    of the assistant's content and tool calls when available, and the recorded
@@ -93,9 +93,10 @@ across several files must be audited with an expanded summary instead.
 The auditor uses recorded `score.status` values and derives missing statuses
 from the verdict, finish reason, and execution evidence. It checks status
 counts, both pass@1 rates, and the denominator that excludes infrastructure
-errors and CPU and wall timeouts. It checks `length_finishes` separately from
-the `truncated` status count. Legacy summaries use `truncated` for the raw
-length count.
+errors and CPU and wall timeouts. It recomputes any published Wilson bounds
+from the raw counts, including suite and category bounds. It checks
+`length_finishes` separately from the `truncated` status count. Legacy
+summaries use `truncated` for the raw length count.
 
 The auditor's status rules deliberately match `bench.status`. A tested parity
 check keeps them in sync, so a classification bug in bench would be

@@ -1,10 +1,12 @@
-"""Exact paired comparisons of benchmark JSONL runs."""
+"""Proportion intervals and exact paired comparisons of benchmark JSONL runs."""
 
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations, product
 import json
+from math import sqrt
 from pathlib import Path
+from statistics import NormalDist
 from typing import Iterable
 
 from .client import DEFAULT_SAMPLING_SEED
@@ -15,6 +17,32 @@ ALPHA = 0.05
 Attempt = tuple[str, int, int]
 Outcome = bool | None  # None is an excluded attempt.
 PairedTasks = dict[str, list[tuple[bool, bool]]]
+
+
+def wilson_interval(successes: int, n: int, confidence: float = 0.95) -> tuple[float, float] | None:
+    """Return the two-sided Wilson score interval, or None for zero trials.
+
+    Counts must be integers with 0 <= successes <= n. Confidence must be
+    strictly between 0 and 1. Invalid inputs raise ValueError.
+    """
+    if type(successes) is not int or type(n) is not int or not 0 <= successes <= n:
+        raise ValueError('require integer counts 0 <= successes <= n')
+    if not isinstance(confidence, (int, float)) or not 0 < confidence < 1:
+        raise ValueError('confidence must be between 0 and 1')
+    if n == 0:
+        return None
+
+    # The lower tail stays representable when the upper tail rounds to 1.
+    z = -NormalDist().inv_cdf((1 - confidence) / 2)
+    rate = successes / n
+    adjustment = z ** 2 * (1 / n)
+    scale = 1 + adjustment
+    center = (rate + adjustment / 2) / scale
+    variance = rate * ((n - successes) / n)
+    half_width = sqrt(adjustment * (variance + adjustment / 4)) / scale
+    low = max(0.0, center - half_width) if successes else 0.0
+    high = min(1.0, center + half_width) if successes < n else 1.0
+    return low, high
 
 
 def exact_binomial_test(k: int, n: int) -> float:

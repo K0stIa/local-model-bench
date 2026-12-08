@@ -27,6 +27,22 @@
           "pass_at_1_denominator_with_exclusions": 3,
           "pass_at_1_with_exclusions": 0.6666666666666666,
           "pass_at_1_without_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "functional_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "strict_wilson_95": [
+            0.06149194472039632,
+            0.7923403991979523
+          ],
           "length_finishes": 1,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.2,
@@ -134,6 +150,22 @@
           "pass_at_1_denominator_with_exclusions": 6,
           "pass_at_1_with_exclusions": 0.6666666666666666,
           "pass_at_1_without_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "functional_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "strict_wilson_95": [
+            0.18761630648265054,
+            0.8123836935173494
+          ],
           "length_finishes": 0,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.35,
@@ -156,7 +188,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 2,
               "pass_at_1_with_exclusions": 0.5,
-              "pass_at_1_without_exclusions": 0.5
+              "pass_at_1_without_exclusions": 0.5,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "functional_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "strict_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ]
             },
             "multiple": {
               "attempted": 1,
@@ -174,7 +222,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ]
             },
             "irrelevance": {
               "attempted": 1,
@@ -192,7 +256,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             },
             "parallel": {
               "attempted": 1,
@@ -210,7 +290,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 0.0,
-              "pass_at_1_without_exclusions": 0.0
+              "pass_at_1_without_exclusions": 0.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "functional_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             },
             "parallel_multiple": {
               "attempted": 1,
@@ -228,7 +324,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ]
             }
           },
           "provenance": [
@@ -310,6 +422,22 @@
           "pass_at_1_denominator_with_exclusions": 3,
           "pass_at_1_with_exclusions": 0.6666666666666666,
           "pass_at_1_without_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "functional_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "strict_wilson_95": [
+            0.06149194472039632,
+            0.7923403991979523
+          ],
           "length_finishes": 0,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.2,
@@ -332,7 +460,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 2,
               "pass_at_1_with_exclusions": 0.5,
-              "pass_at_1_without_exclusions": 0.5
+              "pass_at_1_without_exclusions": 0.5,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "functional_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ],
+              "strict_wilson_95": [
+                0.09453120573423074,
+                0.9054687942657693
+              ]
             },
             "clarification": {
               "attempted": 1,
@@ -350,7 +494,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             }
           },
           "provenance": [
@@ -463,6 +623,22 @@
           "pass_at_1_denominator_with_exclusions": 2,
           "pass_at_1_with_exclusions": 0.5,
           "pass_at_1_without_exclusions": 0.3333333333333333,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.06149194472039632,
+            0.7923403991979523
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.09453120573423074,
+            0.9054687942657693
+          ],
+          "functional_wilson_95": [
+            0.06149194472039632,
+            0.7923403991979523
+          ],
+          "strict_wilson_95": [
+            0.0,
+            0.5614970317550454
+          ],
           "length_finishes": 0,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.2,
@@ -556,6 +732,22 @@
           "pass_at_1_denominator_with_exclusions": 6,
           "pass_at_1_with_exclusions": 0.6666666666666666,
           "pass_at_1_without_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "functional_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
+          "strict_wilson_95": [
+            0.29999331513839217,
+            0.9032285888942195
+          ],
           "length_finishes": 0,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.35,
@@ -578,7 +770,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 2,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ]
             },
             "multiple": {
               "attempted": 1,
@@ -596,7 +804,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 0.0,
-              "pass_at_1_without_exclusions": 0.0
+              "pass_at_1_without_exclusions": 0.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "functional_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             },
             "irrelevance": {
               "attempted": 1,
@@ -614,7 +838,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ]
             },
             "parallel": {
               "attempted": 1,
@@ -632,7 +872,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.20654931437723745,
+                1.0
+              ]
             },
             "parallel_multiple": {
               "attempted": 1,
@@ -650,7 +906,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 0.0,
-              "pass_at_1_without_exclusions": 0.0
+              "pass_at_1_without_exclusions": 0.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "functional_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             }
           },
           "provenance": [
@@ -732,6 +1004,22 @@
           "pass_at_1_denominator_with_exclusions": 3,
           "pass_at_1_with_exclusions": 0.6666666666666666,
           "pass_at_1_without_exclusions": 0.6666666666666666,
+          "pass_at_1_without_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "pass_at_1_with_exclusions_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "functional_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
+          "strict_wilson_95": [
+            0.20765960080204782,
+            0.9385080552796038
+          ],
           "length_finishes": 0,
           "transport_or_runner_errors": 0,
           "median_response_wall_s": 0.2,
@@ -754,7 +1042,23 @@
               "unknown": 0,
               "pass_at_1_denominator_with_exclusions": 2,
               "pass_at_1_with_exclusions": 1.0,
-              "pass_at_1_without_exclusions": 1.0
+              "pass_at_1_without_exclusions": 1.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "functional_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ],
+              "strict_wilson_95": [
+                0.3423802275066532,
+                1.0
+              ]
             },
             "clarification": {
               "attempted": 1,
@@ -772,7 +1076,23 @@
               "unknown": 1,
               "pass_at_1_denominator_with_exclusions": 1,
               "pass_at_1_with_exclusions": 0.0,
-              "pass_at_1_without_exclusions": 0.0
+              "pass_at_1_without_exclusions": 0.0,
+              "pass_at_1_without_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "pass_at_1_with_exclusions_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "functional_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ],
+              "strict_wilson_95": [
+                0.0,
+                0.7934506856227626
+              ]
             }
           },
           "provenance": [

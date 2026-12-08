@@ -4,6 +4,33 @@ This is the adopted default for new benchmark data. Kostia can change the
 default before data collection. Record the suite, task IDs, model roster,
 scoring rule, matched seeds, primary seed, and any retry policy before the run.
 
+## Wilson score intervals for reported proportions
+
+The 95% Wilson score interval estimates a proportion over tasks. With `k`
+passes in `n` tasks, let `p̂ = k/n` and `z = Φ⁻¹(0.975)`. The interval inverts
+the binomial score test. Its bounds solve
+`(p̂ − p)² = z² p(1 − p)/n`.
+
+- Center `(p̂ + z²/(2n)) / (1 + z²/n)`
+- Half-width `z × sqrt(p̂(1 − p̂)/n + z²/(4n²)) / (1 + z²/n)`
+
+Subtract and add the half-width to the center, with endpoints bounded by
+`[0, 1]`. The lower bound is exactly 0 with zero passes. The upper bound is
+exactly 1 when every task passes. With no tasks, the interval is undefined and
+`bench.stats.wilson_interval(0, 0)` returns `None`.
+
+Wilson has better coverage than the Wald interval for small samples and rates
+near 0 or 1. The Wald interval can extend beyond `[0, 1]` and collapses to a
+point when every task has the same outcome. See [Brown, Cai & DasGupta (2001),
+“Interval Estimation for a Binomial Proportion”](https://doi.org/10.1214/ss/1009213286).
+
+Each interval is for one model and suite or category, without a
+multiple-comparison correction. Each BFCL category uses its own cases.
+`bench report` uses the recorded attempt counts for each denominator, so
+pooling repeats or seeds counts every recorded attempt. The Wilson interval
+describes the observed pass proportion. The separate WOR-300 interval uses
+variation between seed-level rates on a fixed task set.
+
 ## When to claim a difference
 
 Apply the following claim conditions to each model pair and suite.
