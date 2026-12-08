@@ -33,19 +33,25 @@ PYTHON_ERRORS = {
 _EXCEPTION_LINE = re.compile(r'^([A-Za-z_][\w.]*)(?::|$)')
 
 
+_FRAME_LINE = re.compile(r'^\s+File ".*", line \d+')
+
+
 def _python_error_status(stderr, *, require_traceback=False):
     """Map the exception line of a Python traceback to a status.
 
     The sandbox keeps only the tail of stderr, so the "Traceback" header may
     be cut off. The exception line is the first unindented line after the
-    last indented frame line; exception messages may span several lines.
-    Without any frame line the first non-empty line is used, unless
+    last ``File "...", line N`` frame (skipping its indented source and caret
+    lines); exception messages may continue on further, even indented, lines.
+    Without any frame the first non-empty line is used, unless
     ``require_traceback`` asks for frame evidence (used for killed processes).
     """
     lines = [line for line in (stderr or '').splitlines() if line.strip()]
-    indented = [i for i, line in enumerate(lines) if line[0].isspace()]
-    if indented:
-        tail = lines[indented[-1] + 1:]
+    frames = [i for i, line in enumerate(lines) if _FRAME_LINE.match(line)]
+    if frames:
+        tail = [line for line in lines[frames[-1] + 1:]]
+        while tail and tail[0][0].isspace():
+            tail.pop(0)
     elif require_traceback:
         return None
     else:

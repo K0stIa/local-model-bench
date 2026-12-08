@@ -136,6 +136,20 @@ class CpuEvidenceAndTracebackTests(unittest.TestCase):
         self.assertEqual(execution_status(passed=False, returncode=1, timeout=False, stderr=stderr),
                          'wrong_answer')
 
+    def test_indented_exception_message_lines_are_not_frames(self):
+        frame = 'Traceback (most recent call last):\n  File "candidate", line 3, in <module>\n    assert False, msg\n'
+        for stderr, expected in (
+                (frame + 'AssertionError: mismatch\n  expected: 1\n  actual: 2\n', 'wrong_answer'),
+                (frame + 'MemoryError: allocation failed\n  details\n', 'oom'),
+                ('  File "candidate", line 1\n    def f(:\n          ^\nSyntaxError: invalid syntax\n', 'format_error')):
+            with self.subTest(stderr=stderr):
+                self.assertEqual(execution_status(passed=False, returncode=1, timeout=False, stderr=stderr),
+                                 expected)
+
+    def test_live_assert_with_indented_message_is_wrong_answer(self):
+        result = execute('assert False, "mismatch\\n  expected: 1\\n  actual: 2"')
+        self.assertEqual(result['status'], 'wrong_answer')
+
     def test_legacy_row_uses_recorded_wall_and_limit_evidence(self):
         row = {'score': {'functional_pass': False,
                          'execution': {'returncode': 137, 'timeout': False, 'stderr': '',
