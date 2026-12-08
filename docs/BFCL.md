@@ -3,8 +3,11 @@
 This local comparison uses 100 single-turn Python cases and the Python AST
 scoring rules from BFCL v4 at
 [Gorilla commit 6ea57973c7a6097fd7c5915698c54c17c5b1b6c8](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard).
-The subset and native tool-call protocol differ from the full leaderboard evaluation.
 The upstream Apache-2.0 license is preserved in `data/bfcl/LICENSE`.
+
+**This is not an official BFCL leaderboard score.** The benchmark decodes
+native tool calls and scores a 100-case subset. Results make no claim about
+semantic correctness, safety, or coverage of the full BFCL suite.
 
 ## Frozen selection
 
@@ -16,9 +19,12 @@ were removed based on content or model performance. Source category sizes
 were 400, 200, 200, 200, and 240 respectively.
 
 `data/bfcl/PROVENANCE.json` records all selected IDs, upstream question and
-answer URLs, pinned revision, source byte sizes and SHA256 digests. The frozen
-`subset.jsonl` combines each original question record, its category, and its
-original possible-answer record (an empty answer list for irrelevance).
+answer URLs, pinned revision, source byte sizes and SHA256 digests. It also
+records the grading protocol and the pinned upstream AST checker's path,
+revision, and SHA256.
+
+The frozen `subset.jsonl` combines each original question record, its category,
+and its original possible-answer record (an empty answer list for irrelevance).
 Its SHA256 is `df5a3df5b38a20b42ba28a313c30894fbfa5153abc13953b41ab7c67c675d14c`.
 The loader verifies that digest before using it. No network is needed at run time.
 
@@ -63,18 +69,25 @@ sample gives each category equal weight. Public cases may be present in training
 ## Re-grade saved responses
 
 Pass one or more raw benchmark JSONL files to the re-grade command. It reads
-`response.choices[0].message` and compares a fresh AST score with the recorded
-adapted score. It reads `adapted_pass` when present and uses the historical
-`functional_pass` field for legacy traces. It applies the length-finish override
-to both verdicts and writes per-model counts and one row per disagreement.
+`response.choices[0].message` and compares a fresh AST verdict with the adapted
+verdict. The command uses the recorded `adapted_pass` when available. For
+legacy traces, it falls back to `functional_pass`. When a v2 trace lacks
+`adapted_pass`, the command recomputes it from the message.
+
+The report counts truncated attempts, unusable responses, duplicate attempts,
+and checker exceptions separately from compared attempts. A retry can supply
+a response missing from an earlier trace. When more than one usable response
+shares a model, task, repeat, and optional sampling seed, the first one wins.
 
 ```sh
 python3 -B -m bench.bfcl_regrade TRACE.jsonl MORE-TRACES.jsonl > bfcl-disagreements.md
 ```
 
 Use the disagreement rows to locate each task and repeat in the source traces.
-The six-model report still contains the historical adapted scores. Re-grading
-and review of its model-level disagreements require the six models' raw responses.
+The published six-model report still contains the historical adapted scores.
+WOR-294's six-model re-grade and manual review of disagreements remain open.
+Run the six models' local raw traces through `bench.bfcl_regrade` before
+reviewing their disagreements.
 
 ## Model-free checks
 
@@ -82,7 +95,8 @@ and review of its model-level disagreements require the six models' raw response
 reference answers, corrupt calls, the two score fields in runner JSONL, and the
 re-grade command with synthetic traces.
 
-To repeat the independent comparison on ten seeded cases, set
+To repeat the independent comparison on ten seeded cases and additional
+argument type and value changes, set
 `BFCL_UPSTREAM_CHECKER` to the pinned `ast_checker.py` in a local Gorilla checkout
 and run the same test command. The comparison checks the source hash before
 running the upstream Python checker on decoded calls. For irrelevance it checks

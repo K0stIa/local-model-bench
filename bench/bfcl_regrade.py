@@ -10,6 +10,7 @@ from .status import Status
 
 
 def _records(path):
+    protocol = None
     with path.open(encoding='utf-8') as trace:
         for line_number, line in enumerate(trace, 1):
             if not line.strip():
@@ -22,33 +23,22 @@ def _records(path):
             if not isinstance(record, dict):
                 raise ValueError(f'{location}: expected a JSON object')
             task_id = record.get('task')
+            if record.get('type') == 'manifest':
+                protocol = record.get('protocol')
             if record.get('type') == 'result' and isinstance(task_id, str) and task_id.startswith('bfcl_'):
-                yield location, record
+                yield location, record, protocol
 
 
-def _compare(task, record):
+def _response_choice(record):
+    if 'error' in record:
+        return None
     try:
         choice = record['response']['choices'][0]
-        message = choice['message']
-    except (KeyError, TypeError, IndexError) as exc:
-        raise ValueError('missing raw response choices[0].message') from exc
-
-    score = record.get('score')
-    if not isinstance(score, dict):
-        raise ValueError('missing recorded score')
-    adapted = score.get('adapted_pass', score.get('functional_pass'))
-    if type(adapted) is not bool:
-        raise ValueError('missing recorded adapted verdict')
-
-    checked = bfcl.grade(task, message)
-    error = checked['official_ast_error']
-    if checked['status'] == Status.INFRA_ERROR:
-        raise ValueError(error['details'][0])
-    finish = record.get('finish_reason', choice.get('finish_reason'))
-    if finish == 'length' or score.get('truncated'):
-        return False, False, ''
-    reason = error['details'][0] if error else 'Official AST accepted the response.'
-    return adapted, checked['official_ast_pass'], reason
+        if isinstance(choice['message'], dict):
+            return choice
+    except (KeyError, TypeError, IndexError):
+        pass
+    return None
 
 
 def _table_row(*cells):
@@ -60,21 +50,57 @@ def disagreement_report(paths):
     """Return a Markdown summary and one row per disagreement across the traces."""
     tasks = {task['id']: task for task in bfcl.load()}
     counts = defaultdict(Counter)
+    seen = set()
     disagreements = []
     for path in paths:
-        for location, record in _records(path):
+        for location, record, protocol in _records(path):
             task_id = record['task']
             if task_id not in tasks:
                 raise ValueError(f'{location}: unknown BFCL task {task_id!r}')
             model = record.get('model')
             if not isinstance(model, str) or not model:
                 raise ValueError(f'{location}: missing model name')
-            try:
-                adapted, official, reason = _compare(tasks[task_id], record)
-            except ValueError as exc:
-                raise ValueError(f'{location}: {exc}') from exc
-            counts[model][adapted, official] += 1
+            outcomes = counts[model]
+            choice = _response_choice(record)
+            if choice is None:
+                outcomes['unusable'] += 1
+                continue
+            key = (model, task_id, record.get('repeat'), record.get('sampling_seed'))
+            if key in seen:
+                outcomes['duplicate'] += 1
+                continue
+            seen.add(key)
+
+            score = record.get('score')
+            if not isinstance(score, dict):
+                raise ValueError(f'{location}: missing recorded score')
+            checked = bfcl.grade(tasks[task_id], choice['message'])
+            error = checked['official_ast_error']
+            if checked['status'] == Status.INFRA_ERROR:
+                raise ValueError(f"{location}: {error['details'][0]}")
+            checker_exception = any(isinstance(item, dict) and item.get('type') == 'checker_exception'
+                                    for item in (error, score.get('official_ast_error')))
+            if checker_exception:
+                outcomes['checker_exception'] += 1
+
+            finish = record.get('finish_reason', choice.get('finish_reason'))
+            if finish == 'length' or score.get('truncated') or score.get('status') == Status.TRUNCATED:
+                outcomes['truncated'] += 1
+                continue
+            if checker_exception:
+                continue
+
+            if bfcl.PROTOCOL in (protocol, score.get('protocol')):
+                fallback = checked['adapted_pass']
+            else:
+                fallback = score.get('functional_pass')
+            adapted = score.get('adapted_pass', fallback)
+            if type(adapted) is not bool:
+                raise ValueError(f'{location}: missing recorded adapted verdict')
+            official = checked['official_ast_pass']
+            outcomes[adapted, official] += 1
             if adapted != official:
+                reason = error['details'][0] if error else 'Official AST accepted the response.'
                 disagreements.append(_table_row(model, task_id, record.get('repeat', ''),
                                                 'pass' if adapted else 'fail',
                                                 'pass' if official else 'fail', reason))
@@ -84,12 +110,14 @@ def disagreement_report(paths):
 
     lines = [
         '## BFCL grader comparison', '',
-        '| Model | Compared | Both pass | Both fail | Adapted only | Official AST only |',
-        '| --- | ---: | ---: | ---: | ---: | ---: |',
+        _table_row('Model', 'Compared', 'Both pass', 'Both fail', 'Adapted only', 'Official AST only',
+                   'Truncated', 'No usable response', 'Duplicates', 'Checker exceptions'),
+        _table_row('---', *['---:'] * 9),
     ]
     for model, outcomes in sorted(counts.items()):
-        lines.append(_table_row(model, outcomes.total(), outcomes[True, True], outcomes[False, False],
-                                outcomes[True, False], outcomes[False, True]))
+        verdicts = [outcomes[key] for key in ((True, True), (False, False), (True, False), (False, True))]
+        lines.append(_table_row(model, sum(verdicts), *verdicts, outcomes['truncated'],
+                                outcomes['unusable'], outcomes['duplicate'], outcomes['checker_exception']))
     lines.extend(['', '### Disagreements', ''])
     if disagreements:
         lines.extend(['| Model | Task | Repeat | Adapted | Official AST | Reason |',
