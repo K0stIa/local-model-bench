@@ -317,15 +317,35 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_summary(summary)
         self.assert_audit_failed(".provenance[0].annotation: unverified numeric field")
 
-    def test_float_tolerance_uses_the_published_decimal_places(self):
+    def test_rounded_times_must_equal_the_exporter_rounding_exactly(self):
         report = self.status_report()
         glob = ("--trace-glob", STATUS_TRACE)
-        report["time"]["total_wall_s"] = 1.026
-        self.write_summary(report)
-        result = self.run_audit(*glob)
+        # The recomputed total is 1.025523 s; bench.metrics rounds wall time to 4 places.
+        self.assertEqual(report["time"]["total_wall_s"], 1.0255)
+        for published in ("1.0255", "1.02550"):
+            with self.subTest(published=published):
+                self.summary.write_text(json.dumps(report).replace("1.0255", published, 1))
+                result = self.run_audit(*glob)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        for published in ("1.026", "1.03", "1", "1.0256", "1.0254"):
+            with self.subTest(published=published):
+                self.summary.write_text(json.dumps(report).replace("1.0255", published, 1))
+                self.assert_audit_failed(".time.total_wall_s", *glob)
+
+    def test_coverage_without_independent_lists_warns_and_expected_models_are_checked(self):
+        result = self.run_audit()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.summary.write_text(self.summary.read_text().replace("1.026", "1.0260", 1))
-        self.assert_audit_failed(".time.total_wall_s", *glob)
+        self.assertIn("checked only against the traces' own manifests", result.stderr)
+        self.assertIn("Pass --expected-models", result.stderr)
+        counts = ("--expected-counts", "humanevalplus=3,bfcl=6,assist-mini=3")
+        models = ("--expected-models", "synthetic-alpha,synthetic-beta")
+        result = self.run_audit(*counts, *models)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Warning", result.stderr)
+        error = self.assert_audit_failed("missing expected model synthetic-gamma", *counts,
+                                         "--expected-models", "synthetic-alpha,synthetic-beta,synthetic-gamma")
+        self.assertNotIn("unexpected model", error)
+        self.assert_audit_failed("unexpected model synthetic-beta", *counts, "--expected-models", "synthetic-alpha")
 
     def test_status_must_agree_with_functional_verdict_in_both_directions(self):
         self.write_summary(self.status_report())
@@ -836,11 +856,16 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertEqual(signoff["sample_seed"], 17)
         self.assertEqual(signoff["sample_size_per_suite"], 2)
         self.assertEqual(signoff["aggregate_audit_result"], "passed")
-        self.assertEqual(signoff["sampled_attempts"], [
+        self.assertEqual([{key: value for key, value in case.items() if key != "review"}
+                          for case in signoff["sampled_attempts"]], [
             json.loads(line.removeprefix("Identity ")) for line in self.sampled_identities(report)
         ])
         for key in signoff["sampled_attempts"]:
-            self.assertEqual(set(key), {"model", "suite", "task", "repeat", "sampling_seed"})
+            self.assertEqual(set(key), {"model", "suite", "task", "repeat", "sampling_seed", "review"})
+            self.assertIsNone(key.pop("review"))
+        self.assertEqual(signoff["summary_sha256"], sha256(self.summary.read_bytes()).hexdigest())
+        for field in ("expected_tasks_sha256", "expected_counts", "expected_models"):
+            self.assertIsNone(signoff[field])
         for field in ("reviewer", "date", "matched", "discrepant"):
             self.assertIsNone(signoff[field])
         self.assertNotIn("Synthetic prompt", self.signoff.read_text())
@@ -916,6 +941,100 @@ class IndependentAuditTests(unittest.TestCase):
         self.assert_audit_failed("full_attempts", "--sample", "1", "--force")
         self.assertEqual(self.audit_md.read_text(), sample)
         self.assertEqual(self.signoff.read_text(), signoff)
+
+    # The committed results/public-20261107/SUMMARY.json predates WOR-292: it has no
+    # status columns, tokens/time sections or failed_task_statuses, and its
+    # "truncated" is the finish_reason=length count.
+    LEGACY_SUITE_KEYS = (
+        "attempted", "functional", "strict", "truncated", "transport_or_runner_errors",
+        "median_response_wall_s", "median_decode_tokens_s", "categories", "provenance",
+        "failed_task_ids", "resource_limit_exits",
+    )
+
+    def legacy_expanded_summary(self):
+        summary = json.loads((FIXTURE / "SUMMARY.json").read_text())
+        for model in summary["models"].values():
+            model.pop("tokens")
+            model.pop("time")
+            for name, suite in model["suites"].items():
+                suite["truncated"] = suite["length_finishes"]
+                model["suites"][name] = {key: suite[key] for key in self.LEGACY_SUITE_KEYS if key in suite}
+                model["suites"][name]["categories"] = {
+                    category: {key: counts[key] for key in ("attempted", "functional", "strict")}
+                    for category, counts in suite["categories"].items()
+                }
+        return summary
+
+    def add_legacy_resource_exit(self, summary):
+        """Give one failed attempt exit 137 and publish it without a status, as in public-20261107."""
+        trace = self.raw / ALPHA_RESUME
+        old_digest = sha256(trace.read_bytes()).hexdigest()
+        rows = self.read_trace(ALPHA_RESUME)
+        failed = next(row for row in rows if row.get("type") == "result" and not row["score"]["functional_pass"])
+        failed["score"]["execution"] = {"returncode": 137, "wall_s": 61.5, "timeout": False}
+        self.write_trace(ALPHA_RESUME, rows)
+        suite = summary["models"]["synthetic-alpha"]["suites"]["humanevalplus"]
+        entry = next(item for item in suite["provenance"] if item["result_file_sha256"] == old_digest)
+        entry["result_file_sha256"] = sha256(trace.read_bytes()).hexdigest()
+        suite["resource_limit_exits"] = [
+            {"task": failed["task"], "returncode": 137, "wall_s": 61.5, "wall_timeout": False},
+        ]
+        return suite
+
+    def test_legacy_expanded_summary_shape_is_verified_and_mutations_fail(self):
+        summary = self.legacy_expanded_summary()
+        self.add_legacy_resource_exit(summary)
+        self.write_summary(summary)
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("unverified", result.stderr)
+        suite = ("models", "synthetic-alpha", "suites", "humanevalplus")
+        for keys, change in (
+            (suite + ("median_response_wall_s",), lambda value: value + 0.001),
+            (suite + ("median_decode_tokens_s",), lambda value: value + 0.001),
+            (suite + ("truncated",), lambda value: value + 1),
+            (suite + ("resource_limit_exits", 0, "returncode"), lambda value: 139),
+            (suite + ("resource_limit_exits", 0, "wall_s"), lambda value: value + 1),
+            (("models", "synthetic-alpha", "suites", "bfcl", "categories", "parallel_multiple", "strict"),
+             lambda value: value + 1),
+            (("models", "synthetic-alpha", "bfcl_common_60"), lambda value: value + 1),
+        ):
+            with self.subTest(field=".".join(map(str, keys))):
+                mutated = json.loads(json.dumps(summary))
+                obj = mutated
+                for key in keys[:-1]:
+                    obj = obj[key]
+                obj[keys[-1]] = change(obj[keys[-1]])
+                self.write_summary(mutated)
+                self.assert_audit_failed(".".join(map(str, keys[:4])))
+
+    def test_every_field_of_the_committed_public_summary_is_verified(self):
+        def paths(value, prefix=""):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if prefix == "models":
+                        key = "<model>"
+                    elif prefix.endswith(".suites"):
+                        key = "<suite>"
+                    elif prefix.endswith(".categories"):
+                        key = "<category>"
+                    yield from paths(child, f"{prefix}.{key}" if prefix else key)
+            elif isinstance(value, list):
+                for child in value:
+                    yield from paths(child, prefix + "[]")
+            else:
+                yield prefix
+
+        summary = self.legacy_expanded_summary()
+        self.add_legacy_resource_exit(summary)
+        verified = set(paths(summary))
+        public = json.loads((REPO / "results" / "public-20261107" / "SUMMARY.json").read_text())
+        # Runtime and profile fields are compared field by field against each manifest,
+        # whatever their names, by test_published_provenance_is_checked_against_each_manifest.
+        unchecked = {path for path in paths(public)
+                     if path not in verified and ".provenance[].runtime." not in path
+                     and ".provenance[].profile." not in path}
+        self.assertEqual(unchecked, set())
 
 
 if __name__ == "__main__":

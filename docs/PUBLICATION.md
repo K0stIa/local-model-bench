@@ -24,6 +24,7 @@ available for audit and review.
    python3 -B scripts/audit_independent.py \
      --input-root LOCAL_TRACE_ROOT --trace-glob '*/full-*.jsonl' \
      --expected-tasks results/public-20261107/EXPECTED_TASKS.json \
+     --expected-models qwen35,gemma26,laguna,gptoss20,qwen27,gemma12 \
      --summary results/public-20261107/SUMMARY.json --sample 20 --sample-seed 42
    ```
 
@@ -36,8 +37,8 @@ available for audit and review.
    runtime values against its manifest. Unverified numeric fields fail the audit.
    Other unverified fields appear as warnings. The auditor allows the top-level
    `protocol`, `raw_traces_published`, and `pending_models` metadata.
-   Manually compare the counts and rounded timings in `REPORT.md` with the
-   audited JSON.
+   The auditor does not parse `REPORT.md`. Manually compare its counts and
+   rounded timings with the audited JSON.
 3. Open `results/<run>/AUDIT.md` locally. It lists the input directory and the
    SHA-256 hash of each trace file. Each sample contains a request, an excerpt
    of the assistant's content and tool calls when available, and the recorded
@@ -49,10 +50,13 @@ available for audit and review.
 4. Keep `AUDIT.md` local. Git ignores it under `results/<run>/` because it
    contains raw excerpts. Fill in `reviewer`, `date`, `matched`, and
    `discrepant` in `results/<run>/AUDIT-SIGNOFF.json` after reviewing the
-   sample. Commit the completed sign-off with the publication. The sign-off
-   records the auditor script and trace SHA-256 hashes, the sample seed, the
-   requested number of attempts per suite, the sampled attempt keys, and the
-   aggregate audit result. Raw excerpts and local paths stay in `AUDIT.md`.
+   sample, and set each sampled attempt's `review` to `"match"` or
+   `"discrepant"`. Commit the completed sign-off with the publication. The
+   sign-off records the auditor script and trace SHA-256 hashes, the SHA-256 of
+   the audited summary and of the `--expected-tasks` file, the expected counts
+   and models, the sample seed, the requested number of attempts per suite, the
+   sampled attempt keys, and the aggregate audit result. Expected-coverage
+   fields are `null` when that option was not used. Raw excerpts and local paths stay in `AUDIT.md`.
    Use `--force` to replace both review files and reset their review notes and
    sign-off fields.
 
@@ -64,11 +68,17 @@ original manifest. The November 7 task ID list uses selection seed 42 for
 `--expected-tasks FILE` with a JSON mapping of suite names to task ID lists
 or `--expected-counts suite=N,...` with distinct task counts to check coverage
 against independent expectations. Each model must have exactly the suites
-listed by those options. The auditor also checks that strict passes are
+listed by those options. Use `--expected-models a,b,...` to require exactly
+those model directories. Without these options, the auditor prints a warning:
+it checks coverage only against the traces' own manifests, so a task or
+model removed from both the traces and the summary goes unnoticed. Always pass
+them before publishing. The auditor also checks that strict passes are
 functional passes, responses with `finish_reason=length` fail, and
 `score.status == "pass"` agrees with the functional verdict. The default glob
 is `**/*.jsonl`. For a single model and suite, you can also pass the JSON
-output of `python3 -B -m bench report` as `--summary`.
+output of `python3 -B -m bench report` as `--summary`. That mode needs a
+trace glob that matches exactly one model and suite, so a resumed run split
+across several files must be audited with an expanded summary instead.
 
 The auditor uses recorded `score.status` values and derives missing statuses
 from the verdict, finish reason, and execution evidence. It checks status
@@ -77,14 +87,24 @@ errors and CPU and wall timeouts. It checks `length_finishes` separately from
 the `truncated` status count. Legacy summaries use `truncated` for the raw
 length count.
 
+The auditor's status rules deliberately match `bench.status`. A tested parity
+check keeps them in sync, so a classification bug in bench would be
+reproduced, not caught. Independent verdict checking is out of scope here; it
+is the manual sample below and WOR-52.
+
 The command prints sums of recorded `wall_s` and totals for token, prefill,
 and decode measurements per model and suite. It uses the recorded task
 accounts for token, prefill, and decode measurements and falls back to
 response data for legacy traces. Flat token, prefill, and decode sums and
 nested token and time totals and medians are `null` when any attempt lacks
-the measurement. Response medians exclude error rows. Comparisons of published
-timing totals, medians, and times per solved task allow half a unit in the
-last published decimal place.
+the measurement. Response medians exclude error rows and are `null` when any
+other response lacks the value, because the exporter takes them over every
+response. Published timing totals, medians, and times per solved task must
+equal the recomputed value rounded as `bench.metrics` rounds it: 4 decimal
+places for wall time and times per solved task, 6 for prefill and decode. A
+published value with fewer digits, such as 1234.6 for 1234.5678, fails.
+Response medians in expanded summaries are not rounded and must match to
+floating-point precision.
 
 Sampling is without replacement across all models within each suite. It
 selects every available attempt when a suite is smaller than the requested

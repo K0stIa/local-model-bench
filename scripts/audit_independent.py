@@ -306,6 +306,22 @@ def parse_expected_counts(value):
     return counts
 
 
+def parse_expected_models(value):
+    if value is None:
+        return None
+    models = [name.strip() for name in value.split(",")]
+    if not all(models) or len(set(models)) != len(models):
+        raise ValueError(f"--expected-models: empty or duplicate model name in {value!r}")
+    return sorted(models)
+
+
+def model_diffs(groups, expected_models):
+    actual = {model for model, _ in groups}
+    diffs = [f"missing expected model {model}" for model in sorted(set(expected_models) - actual)]
+    diffs.extend(f"unexpected model {model}" for model in sorted(actual - set(expected_models)))
+    return diffs
+
+
 def coverage_diffs(groups, expected_tasks, expected_counts):
     diffs = []
     expected_suites = expected_tasks.keys() | expected_counts.keys()
@@ -450,10 +466,10 @@ def summarize(suite, group):
         if not attempt.error:
             timings = optional_object(row["response"], "timings", source)
             rate = measurement(timings.get("predicted_per_second"))
-            if wall is not None:
-                observations["response_wall_s"].append(wall)
-            if rate is not None:
-                observations["decode_tokens_s"].append(rate)
+            # The exporter takes medians over every response and fails if one lacks a
+            # value, so a partial series can never match a published median.
+            observations["response_wall_s"].append(wall)
+            observations["decode_tokens_s"].append(rate)
         account = attempt.measurements
         for key, value in (
             ("prompt_tokens", account["prompt_tokens"]), ("completion_tokens", account["completion_tokens"]),
@@ -488,7 +504,7 @@ def summarize(suite, group):
             metrics[key] = math.fsum(series) * 1000 if key.endswith("_ms") else sum(series)
     for key in ("response_wall_s", "decode_tokens_s"):
         series = observations[key]
-        metrics[f"median_{key}"] = median(series) if series else None
+        metrics[f"median_{key}"] = median(series) if series and None not in series else None
     return metrics
 
 
@@ -509,6 +525,26 @@ def report_unverified(path, value, diffs, warnings):
         warnings.append(f"{path}: unverified field")
 
 
+def rounded_places(key):
+    """Decimal places bench.metrics uses for a published time field, or None."""
+    if key.endswith("_per_solved_task_s") or key in ("total_wall_s", "median_wall_s"):
+        return 4
+    if key in ("total_prefill_s", "median_prefill_s", "total_decode_s", "median_decode_s"):
+        return 6
+    return None
+
+
+def matches_rounded(published, actual, places):
+    """True when the published value is exactly the recomputed value rounded as the exporter does.
+
+    The exporter and the auditor may add the same floats in a different order, so a
+    recomputed value within 1e-9 of a rounding midpoint may round either way.
+    """
+    declared = Decimal(str(published))
+    return any(declared == Decimal(str(round(value, places)))
+               for value in (actual, actual - 1e-9, actual + 1e-9))
+
+
 def compare(path, published, actual, diffs, *, warnings=None, rounded_seconds=False):
     key = path.rsplit(".", 1)[-1]
     if actual is MISSING and published is not MISSING and warnings is not None:
@@ -526,13 +562,11 @@ def compare(path, published, actual, diffs, *, warnings=None, rounded_seconds=Fa
         for index, (declared, recomputed) in enumerate(zip(published, actual)):
             compare(f"{path}[{index}]", declared, recomputed, diffs, warnings=warnings)
         return
-    if rounded_seconds and type(published) in (int, float, Decimal) and type(actual) in (int, float) and (
-            key.endswith("_s") and key.startswith(("total_", "median_")) or key.endswith("_per_solved_task_s")):
-        decimal = Decimal(str(published))
-        quantum = Decimal(5).scaleb(decimal.as_tuple().exponent - 1)
-        equal = abs(decimal - Decimal(str(actual))) <= quantum
+    places = rounded_places(key) if rounded_seconds else None
+    if places is not None and type(published) in (int, float, Decimal) and type(actual) in (int, float):
+        equal = matches_rounded(published, actual, places)
     elif type(published) in (int, float, Decimal) and type(actual) in (int, float) and (
-            key in TIME_FIELDS or key in PASS_RATES):
+            key in TIME_FIELDS or key in PASS_RATES or key in RESPONSE_MEDIANS):
         tolerance = 1e-12 if key in PASS_RATES else 1e-9
         equal = math.isclose(float(published), actual, rel_tol=1e-12, abs_tol=tolerance)
     elif isinstance(published, Decimal) and type(actual) is float:
@@ -694,8 +728,7 @@ def compare_publication(published, metrics, groups, diffs, warnings):
         path = f"{model}/{suite}"
         required = {*VERDICT_COUNTS, "errors", "wall_seconds"}
         for key in sorted(required | (optional & published.keys())):
-            compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs,
-                    rounded_seconds=key in RESPONSE_MEDIANS)
+            compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs)
         compare_statuses(path, published, actual, diffs, require_truncated=True)
         compare_efficiency(path, published, groups[model, suite].attempts.values(), diffs, warnings)
         check_unverified(path, published, required | optional | OPTIONAL_VERDICTS | sections, diffs, warnings)
@@ -740,8 +773,7 @@ def compare_publication(published, metrics, groups, diffs, warnings):
             required = {*VERDICT_COUNTS, "transport_or_runner_errors"}
             for key in sorted(required | ((optional | {"errors"}) & declared.keys())):
                 actual_key = "errors" if key == "transport_or_runner_errors" else key
-                compare(f"{path}.{key}", declared.get(key, MISSING), actual.get(actual_key, MISSING), diffs,
-                        rounded_seconds=key in RESPONSE_MEDIANS)
+                compare(f"{path}.{key}", declared.get(key, MISSING), actual.get(actual_key, MISSING), diffs)
             known = required | optional | OPTIONAL_VERDICTS | sections | {
                 "categories", "errors", "resource_limit_exits", "provenance",
             }
@@ -780,7 +812,11 @@ def assistant_excerpts(row):
     return []
 
 
-def write_sample(path, signoff_path, root, groups, count, seed, *, force):
+def file_sha256(path):
+    return None if path is None else sha256(path.read_bytes()).hexdigest()
+
+
+def write_sample(path, signoff_path, root, groups, count, seed, *, force, inputs):
     for target in (path, signoff_path):
         if target.is_dir():
             raise ValueError(f"{target} is a directory")
@@ -813,7 +849,7 @@ def write_sample(path, signoff_path, root, groups, count, seed, *, force):
             verdict = {key: row[key] for key in ("finish_reason", "score", "error") if key in row}
             identity = {"model": model, "suite": suite, "task": task, "repeat": repeat,
                         "sampling_seed": sampling_seed}
-            sampled_attempts.append(identity)
+            sampled_attempts.append({**identity, "review": None})
             lines.extend([
                 f"### Case {index}", "",
                 "```text",
@@ -830,6 +866,7 @@ def write_sample(path, signoff_path, root, groups, count, seed, *, force):
     signoff = {
         "auditor_script_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
         "trace_file_sha256s": sorted(source.claims["result_file_sha256"] for source in sources),
+        **inputs,
         "sample_seed": seed,
         "sample_size_per_suite": count,
         "sampled_attempts": sampled_attempts,
@@ -872,6 +909,7 @@ def main():
     parser.add_argument("--trace-glob", default="**/*.jsonl", help="trace glob relative to input root")
     parser.add_argument("--expected-tasks", type=Path, help="JSON file mapping each suite to its exact task IDs")
     parser.add_argument("--expected-counts", help="comma-separated suite=N counts of distinct tasks")
+    parser.add_argument("--expected-models", help="comma-separated model directory names that must be present")
     parser.add_argument("--sample", type=int, help="write AUDIT.md and AUDIT-SIGNOFF.json for up to N cases per suite")
     parser.add_argument("--sample-seed", type=int, default=42, help="manual sample random seed (default: 42)")
     parser.add_argument("--force", action="store_true", help="replace existing review files when sampling")
@@ -886,8 +924,18 @@ def main():
         expected_tasks = read_expected_tasks(args.expected_tasks)
         expected_counts = parse_expected_counts(args.expected_counts)
         groups = read_traces(args.input_root, args.trace_glob)
-        if diffs := coverage_diffs(groups, expected_tasks, expected_counts):
+        diffs = coverage_diffs(groups, expected_tasks, expected_counts)
+        expected_models = parse_expected_models(args.expected_models)
+        if expected_models is not None:
+            diffs.extend(model_diffs(groups, expected_models))
+        if diffs:
             raise ValueError("\n".join(diffs))
+        if not expected_tasks and not expected_counts:
+            warnings.append("task coverage was checked only against the traces' own manifests. "
+                            "Pass --expected-tasks or --expected-counts before publishing.")
+        if expected_models is None:
+            warnings.append("the model list was not checked independently. "
+                            "Pass --expected-models before publishing.")
         metrics = {key: summarize(key[1], group) for key, group in groups.items()}
         # Decimal preserves trailing zeros in published timings.
         published = parse_record(args.summary.read_text(encoding="utf-8"), args.summary, parse_float=Decimal)
@@ -913,8 +961,14 @@ def main():
         path = args.summary.with_name("AUDIT.md")
         signoff_path = args.summary.with_name("AUDIT-SIGNOFF.json")
         try:
+            inputs = {
+                "summary_sha256": file_sha256(args.summary),
+                "expected_tasks_sha256": file_sha256(args.expected_tasks),
+                "expected_counts": expected_counts or None,
+                "expected_models": expected_models,
+            }
             write_sample(path, signoff_path, args.input_root, groups, args.sample, args.sample_seed,
-                         force=args.force)
+                         force=args.force, inputs=inputs)
         except (OSError, ValueError) as exc:
             print(f"Aggregate audit passed. Sample write failed: {exc}", file=sys.stderr)
             return 3
