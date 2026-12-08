@@ -16,6 +16,7 @@ from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, tas
 from .status import Status, status_metrics
 from .suites import grade, load_suite
 
+MAX_SAMPLING_SEED = 2**32 - 1
 SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
@@ -44,6 +45,10 @@ def _parse_sampling_seeds(value):
         raise argparse.ArgumentTypeError('expected a comma-separated list of integers') from exc
     if len(set(seeds)) != len(seeds):
         raise argparse.ArgumentTypeError('sampling seeds must be unique')
+    # llama.cpp treats a negative seed (e.g. -1) as "pick a random seed", which
+    # would make the attempt irreproducible.
+    if any(not 0 <= seed <= MAX_SAMPLING_SEED for seed in seeds):
+        raise argparse.ArgumentTypeError(f'sampling seeds must be integers from 0 to {MAX_SAMPLING_SEED}')
     return seeds
 
 
@@ -136,14 +141,17 @@ def _record_failure(record, started):
 
 
 def _resolve_seeds(args, profile):
-    selection_seed = args.selection_seed if args.selection_seed is not None else args.seed
-    if selection_seed is None:
-        selection_seed = 42
+    """Return (selection seed, sampling seeds).
+
+    The deprecated --seed keeps its historical meaning (task selection only;
+    the request seed comes from the profile) and cannot be combined with the
+    split flags, so adding a flag never silently changes the request seed.
+    """
+    if args.seed is not None and (args.selection_seed is not None or args.sampling_seeds is not None):
+        args.error('--seed is deprecated and cannot be combined with --selection-seed/--sampling-seeds')
+    selection_seed = next((s for s in (args.selection_seed, args.seed) if s is not None), 42)
     if args.sampling_seeds is not None:
         return selection_seed, args.sampling_seeds
-    if args.selection_seed is not None and args.seed is not None:
-        return selection_seed, [args.seed]
-    # A legacy invocation used --seed for selection and the profile for requests.
     return selection_seed, [profile.get('seed', DEFAULT_SAMPLING_SEED)]
 
 
@@ -194,7 +202,11 @@ def _run(args):
     uses_numpy = any(task['kind'] == 'humanevalplus' for task in tasks)
     root = pathlib.Path(__file__).resolve().parent.parent
     task_ids = [task['id'] for task in tasks]
-    generation = generation_settings(profile)
+    # Effective request settings. With several sampling seeds the seed varies per
+    # attempt, so `generation.seed` is null and `attempts[].seed` is authoritative.
+    generation = generation_settings({**profile, 'seed': sampling_seeds[0]})
+    if len(sampling_seeds) > 1:
+        generation['seed'] = None
     protocol = tasks[0].get('protocol', args.suite + '-chat-v1') if tasks else args.suite + '-chat-v1'
     manifest = {
         'type': 'manifest',

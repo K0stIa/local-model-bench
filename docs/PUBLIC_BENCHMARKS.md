@@ -90,7 +90,7 @@ Use a dedicated loopback server, one model and one request at a time. Verify pro
 ```sh
 python3 -B -m bench run --endpoint http://127.0.0.1:18081/v1 \
   --model MODEL --suite humanevalplus --limit 164 --selection-seed 42 --sampling-seeds 42 \
-  --profile profiles/twil-nonthinking-2048.json --runtime-manifest sanitized-runtime.json \
+  --profile profiles/standard-2048.json --runtime-manifest sanitized-runtime.json \
   --timeout 180 --budget 10800 --output LOCAL_RESULTS/full-humanevalplus.jsonl
 ```
 

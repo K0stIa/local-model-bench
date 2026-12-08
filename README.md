@@ -35,13 +35,13 @@ python3 -m bench run \
 python3 -m bench report results/MODEL-custom.jsonl
 ```
 
-`--task ID` selects a specific task. Output files use exclusive creation.
+`--task ID` selects a specific task. `--repeat 3` preserves every attempt rather than selecting the best. Output files use exclusive creation; existing runs are not overwritten.
 
 ## Sampling seeds and repeats
 
-`--selection-seed` controls the ordered subset selected by `--limit` and defaults to 42. `--sampling-seeds` takes a comma-separated list of distinct integers. Use the equals form if the list starts with a negative number, as in `--sampling-seeds=-1,2`. If the flag is omitted, the sampling seed comes from the profile or defaults to 42. `--repeat` defaults to 1 and runs each task and sampling-seed pair that many times. Repeats reuse the specified seeds, so use different sampling seeds to test answer variation.
+`--selection-seed` controls the ordered subset selected by `--limit` and defaults to 42. `--sampling-seeds` takes a comma-separated list of distinct integers from 0 to 2^32−1. Negative seeds are rejected because llama.cpp treats `-1` as a random seed, which would make the attempt irreproducible. If the flag is omitted, the sampling seed comes from the profile or defaults to 42. `--repeat` defaults to 1 and runs each task and sampling-seed pair that many times. Repeats reuse the specified seeds, so use different sampling seeds to test answer variation.
 
-Use `profiles/sampled-t07.json` with a compatible endpoint for a sampling run. It uses temperature 0.7, `top_p=0.95` to keep a nucleus of likely tokens, and `top_k=40` to cap the candidate pool. The sampler settings are explicit so the run does not depend on the server's defaults for those parameters. Use an existing temperature-0 profile, such as `profiles/standard-2048.json`, for the control.
+Use `profiles/sampled-t07.json` with a compatible endpoint for a sampling run. It uses temperature 0.7, `top_p=0.95` to keep a nucleus of likely tokens, and `top_k=40` to cap the candidate pool. The sampler settings are explicit so the run does not depend on the server's defaults for those parameters. The profile sets no `chat_template_kwargs`. When comparing against a non-thinking control such as `twil-nonthinking-2048.json`, add the same `chat_template_kwargs` in a copy of the profile so that only the sampling changes. Use an existing temperature-0 profile, such as `profiles/standard-2048.json`, for the control.
 
 ```sh
 python3 -B -m bench run \
@@ -53,7 +53,7 @@ python3 -B -m bench run \
 
 `--dry-run` lists the selected tasks, sampling seeds, repeat count, and total attempts without contacting the endpoint or writing output. The example plans 60 attempts. Omit `--dry-run` to run them. The JSONL manifest records `selection_seed` and `sampling_seeds`. Each result records `sampling_seed` and the zero-based `repeat`, and its request uses that sampling seed.
 
-`--seed` is deprecated. When it is the only seed flag, it controls selection and the request seed comes from the profile or the default of 42. When you pair `--seed` with one split seed flag, it supplies the other seed. Explicit split flags take precedence.
+`--seed` is deprecated. It keeps its historical meaning: it controls task selection only, and the request seed comes from the profile or the default of 42. It cannot be combined with `--selection-seed` or `--sampling-seeds`.
 
 ## Tokens and task time
 

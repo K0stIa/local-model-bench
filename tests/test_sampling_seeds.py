@@ -140,7 +140,7 @@ class SamplingSeedTests(unittest.TestCase):
         task_ids = rows[0]['task_ids']
         self.assertEqual([row['task'] for row in rows[1:]], task_ids)
         self.assertEqual(len(self.requests), 164)
-        # Recorded at the worktree base (faad755) with the same mocked endpoint and arguments.
+        # Recorded at faad755 and re-checked against origin/main 2f179f5 with the same mocked endpoint and arguments.
         self.assertEqual(
             hashlib.sha256(json.dumps(task_ids).encode()).hexdigest(),
             '0e7df0a9b14e1b7e91974cd89319a8ef9baf6c6c61f71ff7f600701a90806982',
@@ -163,10 +163,7 @@ class SamplingSeedTests(unittest.TestCase):
             (('--seed', '0'), (0, [17])),
             (('--selection-seed', '0'), (0, [17])),
             (('--sampling-seeds', '0'), (42, [0])),
-            (('--sampling-seeds=-1,2',), (42, [-1, 2])),
-            (('--seed', '8', '--selection-seed', '0'), (0, [8])),
-            (('--seed', '8', '--sampling-seeds', '0'), (8, [0])),
-            (('--seed', '8', '--selection-seed', '0', '--sampling-seeds', '2'), (0, [2])),
+            (('--selection-seed', '3', '--sampling-seeds', '1,2'), (3, [1, 2])),
         ):
             with self.subTest(flags=flags):
                 plan = json.loads(
@@ -180,6 +177,32 @@ class SamplingSeedTests(unittest.TestCase):
         profile.write_text('{}')
         plan = json.loads(self.run_benchmark('--dry-run', '--seed', '5', profile=profile, limit=1))
         self.assertEqual((plan['selection_seed'], plan['sampling_seeds']), (5, [42]))
+
+    def test_legacy_seed_cannot_be_combined_with_split_flags(self):
+        for flags in (('--seed', '8', '--selection-seed', '0'), ('--seed', '8', '--sampling-seeds', '0')):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.run_benchmark('--dry-run', *flags, limit=1)
+
+    def test_negative_or_oversized_sampling_seeds_are_rejected(self):
+        for value in ('--sampling-seeds=-1,2', '--sampling-seeds=4294967296'):
+            with self.subTest(value=value), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.run_benchmark('--dry-run', value, limit=1)
+
+    def test_manifest_generation_reports_effective_seed(self):
+        from bench.manifest import SCHEMA, schema_errors
+        manifest = self.fixture_run('--sampling-seeds', '7', limit=1)[0]
+        self.assertEqual(manifest['generation']['seed'], 7)
+        self.assertEqual(json.loads(self.requests[0])['seed'], 7)
+        self.output.unlink()
+        self.requests.clear()
+        manifest = self.fixture_run('--sampling-seeds', '1,2,3', limit=2)[0]
+        self.assertIsNone(manifest['generation']['seed'])
+        self.assertEqual([a['seed'] for a in manifest['attempts']], [1, 1, 2, 2, 3, 3])
+        self.assertEqual((manifest['selection_seed'], manifest['sampling_seeds']), (42, [1, 2, 3]))
+        self.assertEqual([e for e in schema_errors(manifest, SCHEMA)
+                          if 'runtime_manifest' not in e and 'numpy' not in e and 'sandbox_python' not in e], [])
 
     def test_run_help_deprecates_legacy_seed(self):
         stdout = io.StringIO()
