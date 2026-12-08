@@ -60,7 +60,7 @@ Model-free checks cover unit tests, sandbox home/network/timeout probes, all 164
 
 ## Licenses
 
-HumanEval uses MIT; its full unmodified upstream license accompanies the dataset. No reuse license has yet been selected for the original harness or synthetic fixtures. Public visibility does not grant a separate open-source license. Models have their own licenses and are not included in Git.
+The original harness, documentation and synthetic fixtures in this repository are licensed under the Apache License 2.0; see [LICENSE](LICENSE). HumanEval uses MIT; its full unmodified upstream license accompanies the dataset. Third-party data in `data/bfcl` and `data/humanevalplus` keep their own upstream licenses; see the LICENSE and PROVENANCE files in those directories. Models have their own licenses and are not included in Git.
 
 ## Grading limitations
 
