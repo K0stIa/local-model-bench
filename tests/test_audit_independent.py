@@ -573,6 +573,12 @@ class IndependentAuditTests(unittest.TestCase):
                 self.assertIn("published", error)
                 self.assertIn("recomputed", error)
 
+    def test_published_bfcl_protocol_must_match_the_manifests(self):
+        summary = json.loads((FIXTURE / "SUMMARY.json").read_text())
+        summary["models"]["synthetic-alpha"]["bfcl_protocol"] = "bfcl-native-tool-calls-ast-v2"
+        self.write_summary(summary)
+        self.assert_audit_failed("models.synthetic-alpha.bfcl_protocol: published")
+
     def test_published_file_hash_detects_raw_changes_with_unchanged_metrics(self):
         trace = self.raw / ALPHA_RESUME
         trace.write_text(trace.read_text().replace("Synthetic response.", "Changed synthetic response."))
@@ -920,6 +926,7 @@ class IndependentAuditTests(unittest.TestCase):
             plus = model["suites"]["humanevalplus"]
             model["suites"] = {"humanevalplus": plus}
             del model["bfcl_common_60"]
+            del model["bfcl_protocol"]
             for section in ("tokens", "time"):
                 model[section] = plus[section]
         summary["full_attempts"] = 6

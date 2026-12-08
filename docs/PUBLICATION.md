@@ -34,7 +34,8 @@ available for audit and review.
    aggregates, completed models, and attempt counts against the traces.
    For each provenance entry, it checks the trace hash and attempt count, plus
    the Git commit, source hash, protocol, request timeout, profile, and published
-   runtime values against its manifest. Unverified numeric fields fail the audit.
+   runtime values against its manifest. A model's `bfcl_protocol` must equal
+   the single protocol in its BFCL manifests. Unverified numeric fields fail the audit.
    Other unverified fields appear as warnings. The auditor allows the top-level
    `protocol`, `raw_traces_published`, and `pending_models` metadata.
    The auditor does not parse `REPORT.md`. Manually compare its counts and

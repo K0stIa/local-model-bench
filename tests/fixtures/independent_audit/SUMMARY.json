@@ -5,7 +5,7 @@
   ],
   "pending_models": [],
   "full_attempts": 24,
-  "protocol": "adapted public/synthetic; not official leaderboard scores",
+  "protocol": "local public benchmark subsets and synthetic tasks (no official leaderboard scores)",
   "raw_traces_published": false,
   "models": {
     "synthetic-alpha": {
@@ -414,6 +414,7 @@
           }
         }
       },
+      "bfcl_protocol": "bfcl-synthetic-fixture-v1",
       "bfcl_common_60": 3,
       "tokens": {
         "attempts": 12,
@@ -835,6 +836,7 @@
           }
         }
       },
+      "bfcl_protocol": "bfcl-synthetic-fixture-v1",
       "bfcl_common_60": 3,
       "tokens": {
         "attempts": 12,
