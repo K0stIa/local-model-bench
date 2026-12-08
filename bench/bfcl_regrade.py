@@ -26,7 +26,10 @@ def _records(path):
             task_id = record.get('task')
             if record.get('type') == 'manifest':
                 protocol = record.get('protocol')
-                seed = record.get('seed', 42)
+                # Legacy rows were sampled with the profile's seed (42 when absent), not the
+                # task-selection seed in `seed`.
+                profile_seed = (record.get('profile') or {}).get('seed')
+                seed = profile_seed if type(profile_seed) is int else 42
             if record.get('type') == 'result' and isinstance(task_id, str) and task_id.startswith('bfcl_'):
                 yield location, record, protocol, seed
 

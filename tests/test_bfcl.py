@@ -608,7 +608,11 @@ class BFCLRegradeTests(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('| fixture | 3 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 0 |', run.stdout)
+        # The manifest `seed` selects tasks; legacy requests were sampled with the profile seed.
         run = self.run_regrade([{'type': 'manifest', 'seed': 7}, row], [seeded])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('| fixture | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |', run.stdout)
+        run = self.run_regrade([{'type': 'manifest', 'seed': 42, 'profile': {'seed': 7}}, row], [seeded])
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('| fixture | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |', run.stdout)
 
