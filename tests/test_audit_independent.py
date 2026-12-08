@@ -146,10 +146,16 @@ class IndependentAuditTests(unittest.TestCase):
         return row["task"]
 
     def bench_report(self, name, *args):
-        return subprocess.run(
+        output = subprocess.run(
             [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name), *args],
             cwd=REPO, capture_output=True, text=True, check=True,
         ).stdout
+        if args:
+            return output
+        # Audit fixtures exercise the published schema; seed_summary is CLI-only.
+        report = json.loads(output)
+        del report["seed_summary"]
+        return json.dumps(report)
 
     def status_report(self):
         shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)

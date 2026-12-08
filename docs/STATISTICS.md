@@ -28,8 +28,47 @@ Each interval is for one model and suite or category, without a
 multiple-comparison correction. Each BFCL category uses its own cases.
 `bench report` uses the recorded attempt counts for each denominator, so
 pooling repeats or seeds counts every recorded attempt. The Wilson interval
-describes the observed pass proportion. The separate WOR-300 interval uses
-variation between seed-level rates on a fixed task set.
+describes the observed pass proportion.
+
+## Seed-averaged pass@1 in `bench report`
+
+For task `t` and sampling seed `s`, let `x_ts` be the mean of `functional_pass`
+across retained attempts for that pair. Retain recorded attempts using the
+report's with-exclusions rules (drop infrastructure errors and confirmed CPU
+and wall timeouts). Pairs with no retained attempts are missing. For seed `s`,
+compute `p_s = sum_t x_ts / n_s` over its `n_s` retained tasks. The model's
+pass@1 is `mean = sum_s p_s / S`, equally weighting the `S` evaluable seeds.
+The JSON `seed_summary` includes `n_tasks` (the union of retained task IDs),
+`n_seeds`, and `per_seed` rates and denominators.
+
+For the 95% CI, draw `n_tasks` task IDs with replacement from that union and
+recompute the mean, keeping all seed results and missing cells for each task
+together. Take the 2.5th and 97.5th percentiles of the bootstrap estimates
+(linearly interpolated, 2,000 draws with RNG seed 0 by default). With uneven
+coverage, skip draws that lose every retained task for any evaluable seed.
+Heavy exclusions can leave few usable draws and make the interval unreliable.
+Tasks are the unit that generalises. Outcomes on the same task across seeds
+can be positively correlated, so independently resampling attempts can yield
+an interval that is too narrow. This CI is conditional on the observed seeds.
+
+Report between-seed sample SD `sqrt(sum_s (p_s − mean)^2 / (S − 1))` and range
+`[min(p_s), max(p_s)]` separately as model noise. This spread describes the
+observed seed rates and can also reflect differing task coverage; it is not a
+CI for generalisation. Few seeds give a noisy estimate of spread. With one
+seed the task bootstrap still applies and spread is undefined. With no
+retained tasks the mean, interval, and spread are undefined. JSON uses `null`
+for undefined values; Markdown uses `n/a`.
+
+`bench.stats.pass_at_k` optionally estimates pass@k from per-task counts. For
+`n` attempts and `c` passes, the unbiased estimator under independent draws
+from the same sampling distribution is `1 − C(n−c,k) / C(n,k)`
+([Chen et al., 2021](https://arxiv.org/abs/2107.03374)). The implementation
+uses `1 − product_(i=0)^(k−1) (1 − c/(n−i))` (or 1 if `n−c < k`) and
+averages across tasks. It returns `None` if any task has fewer than `k`
+attempts or there are no tasks. The helper is separate from the CLI report.
+
+The task-bootstrap interval is descriptive and leaves the pairwise claim
+protocol below unchanged.
 
 ## When to claim a difference
 

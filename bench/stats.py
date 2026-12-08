@@ -1,16 +1,18 @@
 """Proportion intervals and exact paired comparisons of benchmark JSONL runs."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations, product
 import json
-from math import sqrt
+from math import expm1, fsum, log, log1p, sqrt
 from pathlib import Path
-from statistics import NormalDist
+from random import Random
+from statistics import NormalDist, fmean, quantiles, stdev
 from typing import Iterable
 
 from .client import DEFAULT_SAMPLING_SEED
-from .status import Status
+from .status import EXCLUDED, Status, result_status
 
 
 ALPHA = 0.05
@@ -150,6 +152,101 @@ def _manifest_seeds(manifest: dict,
     if seed is None:
         seed = (manifest.get('profile') or {}).get('seed')
     return list(fallback) if seed is None else [seed]
+
+
+def pass_at_k(task_counts: dict[str, tuple[int, int]], k: int) -> float | None:
+    """Estimate pass@k from (attempts, passes) per task; require k for every task."""
+    if type(k) is not int or k < 1:
+        raise ValueError('k must be a positive integer')
+    if any(type(n) is not int or type(c) is not int or not 0 <= c <= n
+           for n, c in task_counts.values()):
+        raise ValueError('require counts 0 <= passes <= attempts')
+    if not task_counts or any(n < k for n, _ in task_counts.values()):
+        return None
+
+    def estimate(n, c):
+        if n - c < k:
+            return 1.0
+        # Chen et al. (2021): 1 minus the probability of drawing only failures.
+        # Accumulate the log of the product to preserve small pass probabilities.
+        if k == 1 or c == 0:
+            return c / n
+        log_failure = fsum(
+            log1p(-c / remaining) if c <= remaining // 2
+            else log((remaining - c) / remaining)
+            for remaining in range(n - k + 1, n + 1)
+        )
+        return -expm1(log_failure)
+
+    return fmean(estimate(n, c) for n, c in task_counts.values())
+
+
+def _task_bootstrap(by_seed, tasks, samples, seed):
+    if not tasks:
+        return None
+    rng = Random(seed)
+    estimates = []
+    if all(len(rates) == len(tasks) for rates in by_seed.values()):
+        task_means = [fmean(rates[task] for rates in by_seed.values()) for task in tasks]
+        for _ in range(samples):
+            estimates.append(fmean(rng.choices(task_means, k=len(tasks))))
+    else:
+        for _ in range(samples):
+            draw = rng.choices(tasks, k=len(tasks))
+            seed_values = [[rates[task] for task in draw if task in rates]
+                           for rates in by_seed.values()]
+            if all(seed_values):
+                estimates.append(fmean(fmean(values) for values in seed_values))
+    if not estimates:
+        return None
+    if len(estimates) == 1:
+        return estimates[0], estimates[0]
+    percentiles = quantiles(estimates, n=40, method='inclusive')
+    return percentiles[0], percentiles[-1]
+
+
+def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
+                    seed: int = 0) -> dict:
+    """Summarize functional pass@1 over recorded tasks, equally weighting seeds."""
+    if type(bootstrap_samples) is not int or bootstrap_samples < 2:
+        raise ValueError('bootstrap_samples must be an integer of at least 2')
+    manifest = {}
+    planned_seeds = defaultdict(set)
+    outcomes = defaultdict(lambda: defaultdict(list))
+    for index, row in enumerate(rows):
+        if row.get('type') == 'manifest':
+            manifest = row
+            for attempt in manifest.get('attempts', []):
+                planned_seeds[attempt['task'], attempt.get('repeat', 0)].add(attempt['seed'])
+        if row.get('type') != 'result' or result_status(row) in EXCLUDED:
+            continue
+        task = row.get('task')
+        sampling_seed = row.get('sampling_seed')
+        if sampling_seed is None:
+            sampling_seed = (row.get('request') or {}).get('seed', row.get('seed'))
+        if sampling_seed is None:
+            seeds = planned_seeds.get((task, row.get('repeat', 0))) or _manifest_seeds(manifest)
+            sampling_seed = next(iter(seeds)) if len(seeds) == 1 else None
+        # Legacy report inputs may lack task IDs; each such row is its own task.
+        task_key = (task is None, index if task is None else task)
+        outcomes[sampling_seed][task_key].append(bool(row.get('score', {}).get('functional_pass')))
+
+    by_seed = {key: {task: fmean(values) for task, values in outcomes[key].items()}
+               for key in sorted(outcomes, key=lambda key: (key is None, key))}
+    tasks = sorted({task for rates in by_seed.values() for task in rates})
+    per_seed = [dict(sampling_seed=key, pass_at_1=fmean(rates.values()), n_tasks=len(rates))
+                for key, rates in by_seed.items()]
+    rates = [item['pass_at_1'] for item in per_seed]
+    return {
+        'per_seed': per_seed,
+        'mean': fmean(rates) if rates else None,
+        'bootstrap_ci': _task_bootstrap(by_seed, tasks, bootstrap_samples, seed),
+        'seed_sd': stdev(rates) if len(rates) > 1 else None,
+        'seed_range': (min(rates), max(rates)) if len(rates) > 1 else None,
+        'n_tasks': len(tasks),
+        'n_seeds': len(rates),
+        'method': '95% task-cluster percentile bootstrap; seed spread is model noise',
+    }
 
 
 def read_run(path: Path) -> Run:

@@ -23,6 +23,7 @@ SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 def _report(path, output_format='json'):
     from .reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals
+    from .stats import summarize_seeds
 
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     scores = [row for row in rows if row.get('type') == 'result']
@@ -39,6 +40,7 @@ def _report(path, output_format='json'):
         **status_metrics(scores),
     }
     payload.update(pass_at_1_intervals(payload))
+    seed_summary = payload['seed_summary'] = summarize_seeds(rows)
     if output_format == 'markdown':
         print(WILSON_NOTE)
         print('\n| Metric | Proportion |\n| --- | ---: |')
@@ -46,6 +48,22 @@ def _report(path, output_format='json'):
             key = f'pass_at_1_{mode}_exclusions'
             cell = format_wilson_rate(payload[key], payload[f'{key}_wilson_95'])
             print(f'| pass@1 {mode} exclusions | {cell} |')
+        mean = seed_summary['mean']
+        interval = seed_summary['bootstrap_ci']
+        cell = format_wilson_rate(mean, interval)
+        if mean is not None and interval is None:
+            cell = f'{mean:.4f} [n/a]'
+        print(f'\nMean pass@1 across seeds (95% task-bootstrap CI): {cell}')
+        for item in seed_summary['per_seed']:
+            seed = item['sampling_seed']
+            label = seed if seed is not None else 'unknown'
+            print(f'- Seed {label}: {item["pass_at_1"]:.4f} ({item["n_tasks"]} tasks)')
+        sd = seed_summary['seed_sd']
+        if sd is None:
+            print('Model noise (between-seed SD and range): n/a')
+        else:
+            low, high = seed_summary['seed_range']
+            print(f'Model noise (between-seed SD and range): {sd:.4f}, [{low:.4f}; {high:.4f}]')
     else:
         print(json.dumps(payload, indent=2))
 
