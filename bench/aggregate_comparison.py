@@ -1,5 +1,11 @@
 """Export only aggregate metrics, never requests, responses, logs or host paths."""
 import argparse, json, math, pathlib, statistics
+
+if __package__:
+    from .status import status_metrics
+else:
+    from status import status_metrics
+
 GROUPS={'coding':'code_','agents':'agent_','humaneval':'HumanEval/'}
 def distribution(values):
     v=[x for x in values if type(x) in (int,float) and math.isfinite(x)]
@@ -11,13 +17,14 @@ def summarize(rows):
         if len({r['task'] for r in selected})!=len(selected):raise ValueError('Duplicate task; split repeats before aggregation')
         output[name]={'attempted':len(selected),'functional':sum(bool(r.get('score',{}).get('functional_pass')) for r in selected),
           'strict':sum(bool(r.get('score',{}).get('strict_pass')) for r in selected),
-          'truncated':sum(r.get('finish_reason')=='length' for r in selected),'errors':sum('error' in r for r in selected),
+          'length_finishes':sum(r.get('finish_reason')=='length' for r in selected),'errors':sum('error' in r for r in selected),
           'execution_timeouts':sum(bool(r.get('score',{}).get('execution',{}).get('timeout')) for r in selected),
           'wall_seconds':distribution([r.get('wall_s') for r in selected]),
           'prefill_tokens_per_second':distribution([r.get('response',{}).get('timings',{}).get('prompt_per_second') for r in selected]),
           'decode_tokens_per_second':distribution([r.get('response',{}).get('timings',{}).get('predicted_per_second') for r in selected]),
           'prompt_tokens':distribution([r.get('response',{}).get('usage',{}).get('prompt_tokens') for r in selected]),
-          'completion_tokens':distribution([r.get('response',{}).get('usage',{}).get('completion_tokens') for r in selected])}
+          'completion_tokens':distribution([r.get('response',{}).get('usage',{}).get('completion_tokens') for r in selected]),
+          **status_metrics(selected)}
     return output
 
 def main():

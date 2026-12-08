@@ -6,6 +6,8 @@ This is not an official Home Assistant benchmark or a general safety evaluator.
 import json
 import math
 
+from .status import Status
+
 VERSION = 'assist-mini-v2'
 
 
@@ -206,7 +208,18 @@ def _matches(actual, expected):
 
 def grade(task, msg):
     """Validate a response only; never dispatch a model-proposed tool call."""
-    failed = {'functional_pass': False, 'strict_pass': False}
+    failed = {'functional_pass': False, 'strict_pass': False, 'status': Status.FORMAT_ERROR}
+    wrong = dict(failed, status=Status.WRONG_ANSWER)
+    try:
+        mode = task['response_mode']
+        expected = task['expected']
+        if mode == 'tool':
+            expected_name, expected = expected['name'], expected['arguments']
+        elif mode != 'json':
+            return dict(failed, status=Status.INFRA_ERROR)
+    except (KeyError, TypeError):
+        return dict(failed, status=Status.INFRA_ERROR)
+
     try:
         if not isinstance(msg, dict) or msg.get('function_call') is not None:
             return failed
@@ -215,16 +228,19 @@ def grade(task, msg):
             calls = []
         if not isinstance(calls, list):
             return failed
-        if task['response_mode'] == 'tool':
-            if len(calls) != 1 or calls[0].get('type') != 'function':
+        if mode == 'tool':
+            if len(calls) != 1:
+                return wrong
+            if calls[0].get('type') != 'function':
                 return failed
             function = calls[0]['function']
-            valid = (function['name'] == task['expected']['name']
-                     and _matches(_decode(function['arguments']), task['expected']['arguments']))
-            return {'functional_pass': valid,
-                    'strict_pass': valid and msg.get('content') in (None, '')}
-        if task['response_mode'] != 'json' or calls:
-            return failed
+            actual = _decode(function['arguments'])
+            if function['name'] != expected_name or not _matches(actual, expected):
+                return wrong if isinstance(actual, dict) else failed
+            return {'functional_pass': True, 'strict_pass': msg.get('content') in (None, ''),
+                    'status': Status.PASS}
+        if calls:
+            return wrong
         content = msg.get('content')
         if not isinstance(content, str):
             return failed
@@ -235,7 +251,9 @@ def grade(task, msg):
             if len(lines) < 3 or lines[0] not in ('```', '```json') or lines[-1] != '```':
                 return failed
             content = '\n'.join(lines[1:-1])
-        valid = _matches(_decode(content), task['expected'])
-        return {'functional_pass': valid, 'strict_pass': valid and not fenced}
+        actual = _decode(content)
+        if not _matches(actual, expected):
+            return wrong if isinstance(actual, dict) else failed
+        return {'functional_pass': True, 'strict_pass': not fenced, 'status': Status.PASS}
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         return failed

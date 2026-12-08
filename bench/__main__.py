@@ -3,6 +3,7 @@ from .client import validate_endpoint,ensure_idle,build_body,complete
 from .core import select_tasks
 from .suites import load_suite,grade
 from .metadata import source_digest,git_state
+from .status import Status, status_metrics
 
 def main():
     p=argparse.ArgumentParser(description='Local-only model benchmark; generated code runs in bubblewrap')
@@ -21,7 +22,17 @@ def main():
     if args.command=='report':
         rows=[json.loads(x) for x in args.path.read_text().splitlines()]
         scores=[r for r in rows if r.get('type')=='result']
-        print(json.dumps({'attempted':len(scores),'functional':sum(r.get('score',{}).get('functional_pass',False) for r in scores),'strict':sum(r.get('score',{}).get('strict_pass',False) for r in scores),'errors':sum('error' in r for r in scores),'truncated':sum(r.get('finish_reason')=='length' for r in scores),'wall_seconds':sum(r['wall_s'] for r in scores)},indent=2));return
+        summary = {
+            'attempted': len(scores),
+            'functional': sum(r.get('score', {}).get('functional_pass', False) for r in scores),
+            'strict': sum(r.get('score', {}).get('strict_pass', False) for r in scores),
+            'errors': sum('error' in r for r in scores),
+            'length_finishes': sum(r.get('finish_reason') == 'length' for r in scores),
+            'wall_seconds': sum(r['wall_s'] for r in scores),
+            **status_metrics(scores),
+        }
+        print(json.dumps(summary, indent=2))
+        return
     tasks=load_suite(args.suite)
     if args.command=='list':
         for t in tasks:print(t['id'],t['kind'])
@@ -60,10 +71,19 @@ def main():
                     result=complete(endpoint,body,min(args.timeout,max(1,args.budget-(tick-start))))
                     rec['wall_s']=round(time.monotonic()-tick,4);rec['response']=result
                     choice=result['choices'][0];rec['finish_reason']=choice.get('finish_reason')
-                    rec['score']=grade(task,choice['message'])
-                    if rec['finish_reason']=='length':rec['score'].update(functional_pass=False,strict_pass=False,truncated=True)
+                    score = rec['score'] = grade(task, choice['message'])
+                    if score['status'] == Status.INFRA_ERROR:
+                        execution = score.get('execution', {})
+                        reason = execution.get('status_reason', 'Grader infrastructure failure')
+                        rec['error'] = (reason + ' ' + execution.get('stderr', '')[-500:]).rstrip()
+                    elif rec['finish_reason'] == 'length':
+                        score.update(functional_pass=False, strict_pass=False, truncated=True,
+                                     status=Status.TRUNCATED)
                 except Exception as e:
-                    rec['wall_s']=round(time.monotonic()-tick,4);rec['error']=str(e)
+                    rec['wall_s'] = round(time.monotonic()-tick,4)
+                    rec['error'] = str(e)
+                    rec['score'] = dict(functional_pass=False, strict_pass=False,
+                                        status=Status.INFRA_ERROR)
                 emit(rec);print(json.dumps({k:rec.get(k) for k in ['task','repeat','wall_s','score','error']},ensure_ascii=False),flush=True)
                 if 'error' in rec:emit({'type':'stop','reason':'error_requires_inspection'});return
 if __name__=='__main__':main()

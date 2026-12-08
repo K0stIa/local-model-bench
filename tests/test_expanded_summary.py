@@ -1,6 +1,11 @@
 import importlib.util
+import json
 import pathlib
+import tempfile
 import unittest
+from unittest.mock import patch
+
+from bench.status import Status
 
 path = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'summarize_expanded.py'
 spec = importlib.util.spec_from_file_location('expanded_summary', path)
@@ -22,3 +27,66 @@ class CoverageTests(unittest.TestCase):
     def test_transport_error_rejected(self):
         with self.assertRaises(ValueError):
             module.validate_coverage([{'task': 'a', 'error': 'interrupted'}], ['a'])
+
+    def test_audit_counts_statuses_per_model_suite_and_category(self):
+        fixture_suites = {
+            'humanevalplus': [
+                {'id': 'HumanEval/163', 'messages': [], 'source': {'base_input': [[1]], 'plus_input': []}},
+                {'id': 'HumanEval/0', 'messages': [], 'source': {'base_input': [[1]], 'plus_input': []}},
+            ],
+            'bfcl': [{'id': cat, 'messages': [], 'category': cat}
+                     for cat in ('simple_python', 'multiple', 'irrelevance')],
+            'assist-mini': [{'id': 'assist-mini/0', 'messages': [], 'category': 'fixture'}],
+        }
+        models = ('fixture-a', 'fixture-b')
+        profile = {'temperature': 0, 'seed': 42, 'max_tokens': 2048,
+                   'chat_template_kwargs': {'enable_thinking': False}}
+        manifest = {'type': 'manifest', 'seed': 42, 'repeat': 1, 'profile': profile,
+                    'runtime_manifest': {'model_file': 'fixture.gguf'}, 'git_commit': 'fixture',
+                    'source_sha256': 'fixture', 'protocol': 'fixture', 'timeout': 10}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for name in models:
+                (root / name).mkdir()
+                for suite, tasks in fixture_suites.items():
+                    rows = [manifest]
+                    for task in tasks:
+                        score = {'functional_pass': True, 'strict_pass': True}
+                        row = {'type': 'result', 'task': task['id'], 'repeat': 0, 'finish_reason': 'stop',
+                               'request': module.build_body(name, task, profile), 'wall_s': 1,
+                               'response': {'model': 'fixture.gguf', 'timings': {'predicted_per_second': 10}},
+                               'score': score}
+                        if suite == 'humanevalplus':
+                            score['input_cases'] = 1
+                        if task['id'] == 'HumanEval/163' and name == 'fixture-a':
+                            score.update(functional_pass=False, strict_pass=False, status='unknown',
+                                         execution={'returncode': 137, 'timeout': False, 'wall_s': 1})
+                        if task['id'] == 'HumanEval/0' and name == 'fixture-a':
+                            row.pop('response')
+                            row.pop('finish_reason')
+                            row['error'] = 'private transport details'
+                            row['score'] = {'functional_pass': False, 'strict_pass': False,
+                                            'status': 'infra_error'}
+                        rows.append(row)
+                    path = root / name / f'full-{suite}.jsonl'
+                    path.write_text('\n'.join(map(json.dumps, rows)) + '\n')
+            with (patch.object(module, 'MODELS', models),
+                  patch.object(module, 'SUITES', {suite: len(tasks) for suite, tasks in fixture_suites.items()}),
+                  patch.object(module, 'load_suite', side_effect=fixture_suites.__getitem__)):
+                report = module.audit(root)
+
+        self.assertNotIn('private transport details', json.dumps(report))
+        for model in report['models'].values():
+            for metrics in model['suites'].values():
+                self.assertEqual(sum(metrics[status] for status in Status), metrics['attempted'])
+                for category in metrics['categories'].values():
+                    self.assertEqual(sum(category[status] for status in Status), category['attempted'])
+        plus = report['models']['fixture-a']['suites']['humanevalplus']
+        self.assertEqual(plus['failed_task_statuses'], {'HumanEval/163': 'unknown', 'HumanEval/0': 'infra_error'})
+        self.assertEqual(plus['resource_limit_exits'][0]['status'], 'unknown')
+        self.assertEqual(plus['resource_limit_exits'][0]['returncode'], 137)
+        self.assertEqual(plus['transport_or_runner_errors'], 1)
+        self.assertEqual(plus['pass_at_1_denominator_with_exclusions'], 1)
+        self.assertEqual(plus['pass_at_1_with_exclusions'], 0)
+        self.assertEqual(plus['pass_at_1_without_exclusions'], 0)
+        self.assertEqual(plus['median_decode_tokens_s'], 10)

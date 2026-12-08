@@ -10,10 +10,10 @@ class CoreTests(unittest.TestCase):
   self.assertEqual(select_tasks(ts,5,42),select_tasks(ts,5,42))
   self.assertEqual(len(select_tasks(ts,5,42)),5)
  def test_ok(self): self.assertTrue(execute('assert 1+1==2')['passed'])
- def test_wrong(self): self.assertFalse(execute('assert False')['passed'])
+ def test_wrong(self): self.assertEqual(execute('assert False')['status'], 'wrong_answer')
  def test_home_hidden(self): self.assertTrue(execute('import os; assert not os.path.exists("/home")')['passed'])
  def test_network(self): self.assertTrue(execute('import socket\ns=socket.socket()\ntry: s.connect(("127.0.0.1",8080)); raise AssertionError("network open")\nexcept OSError: pass')['passed'])
- def test_timeout(self): self.assertFalse(execute('while True: pass',timeout=1)['passed'])
+ def test_timeout(self): self.assertEqual(execute('while True: pass',timeout=1)['status'], 'timeout_wall')
 if __name__=='__main__': unittest.main()
 
 class StorageTests(unittest.TestCase):
@@ -24,11 +24,12 @@ class StorageTests(unittest.TestCase):
 class LauncherClassificationTests(unittest.TestCase):
  def test_candidate_stderr_is_not_launcher_status(self):
   self.assertTrue(execute('import sys; print("bwrap: synthetic candidate text",file=sys.stderr)')['passed'])
-  self.assertFalse(execute('import sys; print("bwrap: synthetic candidate text",file=sys.stderr); assert False')['passed'])
+  self.assertEqual(execute('import sys; print("bwrap: synthetic candidate text",file=sys.stderr); assert False')['status'], 'wrong_answer')
  def test_missing_bootstrap_is_infrastructure_failure(self):
   from unittest.mock import patch
   from types import SimpleNamespace
   process=SimpleNamespace(pid=1,returncode=1,wait=lambda timeout:1)
-  with patch('bench.sandbox.subprocess.Popen',return_value=process):
-   with self.assertRaisesRegex(RuntimeError,'Sandbox'):
-    execute('assert True')
+  with patch('bench.sandbox.shutil.which',return_value='bwrap'), patch('bench.sandbox.subprocess.Popen',return_value=process):
+   result = execute('assert True')
+   self.assertEqual(result['status'], 'infra_error')
+   self.assertFalse(result['passed'])
