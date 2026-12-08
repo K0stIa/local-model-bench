@@ -24,7 +24,7 @@ Functional means passing the executable checks (or agent semantic checks). Stric
 | laguna-english | 4.12 / 6.99 / 2.94 | 35.64 / 35.24 / 35.03 |
 | twil-english | 9.24 / 8.54 / 3.17 | 14.44 / 14.50 / 14.37 |
 
-Min/median/max and sample counts for wall time, prefill/decode throughput and token counts are in the aggregate JSON. These distributions span different tasks and response lengths, not repeated fixed-workload trials. Prefix caching and model tokenization affect throughput. Do not interpret the latency ranking as an isolated hardware speedup.
+Min/median/max and sample counts for wall time, prefill/decode throughput and token counts are in the aggregate JSON. These distributions span different tasks and response lengths, not repeated fixed-workload trials. Prefix caching and model tokenization affect throughput. Do not interpret the latency ranking as an isolated hardware speedup. Task-level token totals, prefill/decode seconds, and per-solved ratios are n/a in this published aggregate; regenerating it reads `usage` and `timings` when those objects were stored and leaves missing measurements null.
 
 ## Failure review
 

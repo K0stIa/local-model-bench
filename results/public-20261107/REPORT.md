@@ -49,6 +49,19 @@ Medians below are response wall times, not time to first token or total benchmar
 | qwen27 | 22.60 / 26.35 / 8.69 | 3.89 / 3.90 / 3.91 |
 | gemma12 | 20.39 / 5.28 / 3.26 | 10.37 / 10.34 / 10.38 |
 
+## Tokens and end-to-end task time
+
+The median response seconds above stay as published. Total tokens, median tokens per task, tokens per solved task, total task time, and prefill/decode sums were not part of this SUMMARY.json. They are `n/a` here. They are not zeros, and they are not inferred from decode speed. Re-run `scripts/summarize_expanded.py` on the local traces to fill `tokens` from stored `usage` and `time` from `wall_s` plus `timings`. An attempt without `usage` stays null.
+
+| Model | Total tokens | Median tokens/task | Tokens/solved | Total time s | Median time s | Time/solved s | Prefill s | Decode s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| qwen35 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| gemma26 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| laguna | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| gptoss20 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| qwen27 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| gemma12 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+
 ## Failures and validation caveats
 
 - No transport/runner errors occurred in the completed full runs. Incorrect outputs, syntax/runtime failures, resource-limit failures and truncation remain counted as failures.
