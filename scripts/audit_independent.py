@@ -729,6 +729,14 @@ def compare_provenance(path, published, sources, diffs, warnings):
             diffs.append(f"{path}: missing {missing} provenance entries for trace {digest}")
 
 
+def bfcl_protocol(group):
+    """The single BFCL grading protocol in a model's manifests, as the exporter publishes it."""
+    protocols = {source.claims.get("protocol") for source in group.sources} if group else set()
+    if len(protocols) != 1:
+        return MISSING if not protocols else sorted(map(str, protocols))
+    return protocols.pop()
+
+
 def compare_publication(published, metrics, groups, diffs, warnings):
     sections = {"tokens", "time"}
     optional = set(SUM_FIELDS) | RESPONSE_MEDIANS | {"failed_task_ids", "failed_task_statuses"}
@@ -769,7 +777,11 @@ def compare_publication(published, metrics, groups, diffs, warnings):
             continue
         published_model = required_object(published_models, model, model_path)
         published_suites = required_object(published_model, "suites", f"{model_path}.suites")
-        check_unverified(model_path, published_model, sections | {"suites", "bfcl_common_60"}, diffs, warnings)
+        check_unverified(model_path, published_model, sections | {"suites", "bfcl_common_60", "bfcl_protocol"},
+                         diffs, warnings)
+        if "bfcl_protocol" in published_model:
+            compare(f"{model_path}.bfcl_protocol", published_model["bfcl_protocol"],
+                    bfcl_protocol(groups.get((model, "bfcl"))), diffs)
         suites = models[model]
         for suite in sorted(published_suites.keys() | suites.keys()):
             path = f"{model_path}.suites.{suite}"

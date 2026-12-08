@@ -1,4 +1,4 @@
-"""Pinned BFCL sample with an explicitly adapted, non-executing JSON grader."""
+"""Pinned BFCL sample and grading for native tool-call messages."""
 import copy
 import hashlib
 import json
@@ -6,10 +6,12 @@ import math
 import pathlib
 import re
 
+from .bfcl_ast import ast_checker
 from .status import Status
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'bfcl'
 CATEGORIES = ('simple_python', 'multiple', 'parallel', 'parallel_multiple', 'irrelevance')
+PROTOCOL = 'bfcl-native-tool-calls-ast-v2'
 SUBSET_SHA256 = 'df5a3df5b38a20b42ba28a313c30894fbfa5153abc13953b41ab7c67c675d14c'
 
 
@@ -48,7 +50,7 @@ def load():
             converted['name'] = name
             tools.append({'type': 'function', 'function': converted})
         tasks.append({'id': 'bfcl_' + question['id'], 'kind': 'bfcl',
-                      'protocol': 'bfcl-native-tool-calls-exact-alternatives-v1',
+                      'protocol': PROTOCOL,
                       'system': 'You are completing a hypothetical function-calling benchmark. All functions describe synthetic tools; calls are scored as data and never executed. Select the appropriate function calls and arguments for the request. If no available function can fulfill the request, do not call any function. Do not invent unavailable functions.',
                       'category': row['category'], 'messages': copy.deepcopy(question['question'][0]),
                       'tools': tools, 'name_mapping': mapping, 'source': row})
@@ -114,10 +116,32 @@ def _all_match(calls, expected):
     return all(visit(i, set()) for i in range(len(calls)))
 
 
+UNDECODABLE_NOTE = 'undecodable_arguments_counted_as_no_call'
+
+
+def _has_undecodable_arguments(raw_calls):
+    """True when plain json.loads, as upstream uses, fails on some call's arguments.
+
+    Duplicate keys and NaN/Infinity decode with plain json.loads, so they do not count.
+    """
+    for call in raw_calls:
+        function = call.get('function') if isinstance(call, dict) else None
+        arguments = function.get('arguments') if isinstance(function, dict) else None
+        if isinstance(arguments, str) and len(arguments) <= 1024 * 1024:
+            try:
+                json.loads(arguments)
+            except (ValueError, RecursionError):
+                # Upstream treats any exception from json.loads as "no function call":
+                # invalid JSON, too-deep nesting, and integers over the digit limit.
+                return True
+    return False
+
+
 def grade(task, message):
     """Never evaluate response text, invoke a function, or access external services."""
     result = {'functional_pass': False, 'strict_pass': False, 'status': Status.FORMAT_ERROR,
-              'protocol': 'bfcl-native-tool-calls-exact-alternatives-v1'}
+              'protocol': PROTOCOL, 'adapted_pass': False, 'official_ast_pass': False,
+              'official_ast_error': {'type': 'format_error', 'details': ['Invalid native tool-call message.']}}
     try:
         if message.get('function_call') is not None:
             return result
@@ -126,6 +150,12 @@ def grade(task, message):
             raw_calls = []
         if not isinstance(raw_calls, list) or len(raw_calls) > 100:
             return result
+        if task.get('category') == 'irrelevance' and _has_undecodable_arguments(raw_calls):
+            # Upstream decodes every call's arguments with json.loads before any
+            # check. When one raises, its relevance runner sees no function call,
+            # which passes irrelevance regardless of the other calls.
+            return dict(result, status=Status.PASS, functional_pass=True, official_ast_pass=True,
+                        official_ast_error=None, official_ast_note=UNDECODABLE_NOTE)
         calls = []
         for call in raw_calls:
             if call.get('type') != 'function':
@@ -141,21 +171,51 @@ def grade(task, message):
                 return result
             mapping = task.get('name_mapping')
             if mapping is not None and name not in mapping:
-                return dict(result, status=Status.WRONG_ANSWER)
+                return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
+                    'type': 'simple_function_checker:wrong_func_name',
+                    'details': ['Function name is absent from the advertised tools.'],
+                })
             calls.append(((mapping or {}).get(name, name), args))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return result
 
+    # Missing task data is a harness problem (infra_error, which stops the run).
     try:
-        passed = _all_match(calls, task['source']['ground_truth'])
+        source = task['source']
+        answers = source['ground_truth']
+        category = task.get('category', 'simple_python')
+        descriptions = [] if category == 'irrelevance' else source['question']['function']
+    except (TypeError, KeyError):
+        return dict(result, status=Status.INFRA_ERROR, official_ast_error={
+            'type': 'task_data_error', 'details': ['BFCL task is missing its reference or function schema.'],
+        })
+    try:
+        result['adapted_pass'] = _all_match(calls, answers)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError) as exc:
+        # Keep the AST verdict independent of the legacy grader, but leave a marker:
+        # before WOR-294 this exception made the attempt an infra_error.
+        result['adapted_error'] = type(exc).__name__
+    # The checker walks model-controlled values. An exception there must not
+    # stop a long unattended run, but it may also be a port bug, so it is
+    # recorded as `unknown` (visible in every status count, still in the
+    # pass@1 denominator) with an auditable reason rather than infra_error.
+    try:
+        checked = ast_checker(descriptions, [{name: args} for name, args in calls], answers, category)
     except (RecursionError, OverflowError):
-        return dict(result, status=Status.WRONG_ANSWER)
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return dict(result, status=Status.INFRA_ERROR)
+        return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
+            'type': 'argument_range', 'details': ['Argument nesting or numeric value exceeds checker limits.'],
+        })
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration) as exc:
+        return dict(result, status=Status.UNKNOWN, official_ast_error={
+            'type': 'checker_exception', 'details': [type(exc).__name__ + ': ' + str(exc)[:200]],
+        })
+
+    passed = checked['valid']
     content = message.get('content')
     strict = (message.get('role') == 'assistant'
               and (content is None or isinstance(content, str))
               and (bool(calls) or isinstance(content, str) and bool(content.strip())))
-    result.update(functional_pass=passed, strict_pass=passed and strict,
+    result.update(official_ast_pass=passed, functional_pass=passed, strict_pass=passed and strict,
+                  official_ast_error=None if passed else {'type': checked['error_type'], 'details': checked['error']},
                   status=Status.PASS if passed else Status.WRONG_ANSWER)
     return result
