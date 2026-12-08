@@ -97,7 +97,7 @@ class ManifestTests(unittest.TestCase):
                 'model': 'tiny.gguf', 'timings': {'predicted_per_second': 1},
             }) as complete,
             patch('bench.__main__.grade', return_value={
-                'functional_pass': False, 'strict_pass': False,
+                'functional_pass': False, 'strict_pass': False, 'status': 'wrong_answer',
             }),
             patch('bench.sandbox.execute', side_effect=self.probe),
             redirect_stdout(io.StringIO()),

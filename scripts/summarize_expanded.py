@@ -12,6 +12,7 @@ sys.path.insert(0, str(REPO))
 from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
+from bench.status import Status, result_status, status_metrics
 from bench.suites import load_suite
 
 MODELS = ('qwen35', 'gemma26', 'laguna', 'gptoss20', 'qwen27', 'gemma12')
@@ -32,8 +33,20 @@ def validate_coverage(rows, expected):
     ids = [r['task'] for r in rows]
     if len(ids) != len(set(ids)) or set(ids) != set(expected):
         raise ValueError('Incomplete or duplicate task coverage')
+    # Publication gate: any runner/transport error, including a recorded
+    # infra_error, needs separate inspection before an aggregate is exported.
     if any('error' in r for r in rows):
         raise ValueError('Transport errors require separate inspection')
+
+
+def score_metrics(rows):
+    return {
+        'attempted': len(rows),
+        'functional': sum(r['score']['functional_pass'] for r in rows),
+        'strict': sum(r['score']['strict_pass'] for r in rows),
+        **status_metrics(rows),
+    }
+
 
 def audit(root):
     models = {}
@@ -54,13 +67,22 @@ def audit(root):
                 assert profile == expected_profile
                 part = [r for r in rows if r.get('type') == 'result']
                 for row in part:
-                    assert row['repeat'] == 0 and 'error' not in row
-                    assert row['request'] == build_body(name, tasks[row['task']], profile)
-                    assert pathlib.Path(row['response']['model']).name == runtime['model_file']
+                    task = tasks[row['task']]
+                    assert row['repeat'] == 0
+                    assert row['request'] == build_body(name, task, profile)
+                    if 'error' not in row:
+                        assert pathlib.Path(row['response']['model']).name == runtime['model_file']
                     score = row['score']
                     assert type(score['functional_pass']) is bool and type(score['strict_pass']) is bool
                     assert not score['strict_pass'] or score['functional_pass']
-                    assert row['finish_reason'] != 'length' or not score['functional_pass']
+                    if 'status' in score:
+                        assert (result_status(row) == Status.PASS) == score['functional_pass']
+                    assert row.get('finish_reason') != 'length' or not score['functional_pass']
+                    if 'error' in row:
+                        assert not score['functional_pass']
+                    if suite == 'humanevalplus' and ('error' not in row or 'input_cases' in score):
+                        source = task['source']
+                        assert score['input_cases'] == len(source['base_input']) + len(source['plus_input'])
                 results.extend(part)
                 sources.append({'result_file_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                                 'attempted': len(part), 'git_commit': manifest['git_commit'],
@@ -68,31 +90,36 @@ def audit(root):
                                 'request_timeout_s': manifest['timeout'], 'profile': profile,
                                 'runtime': {k: runtime[k] for k in RUNTIME_KEYS if k in runtime}})
             validate_coverage(results, tasks)
-            if suite == 'humanevalplus':
-                assert sum(r['score']['input_cases'] for r in results) == 124253
-            categories = collections.defaultdict(lambda: {'attempted': 0, 'functional': 0, 'strict': 0})
+            categories = collections.defaultdict(list)
             for row in results:
                 task = tasks[row['task']]
                 if 'category' in task:
-                    cat = categories[task['category']]
-                    cat['attempted'] += 1
-                    cat['functional'] += row['score']['functional_pass']
-                    cat['strict'] += row['score']['strict_pass']
+                    categories[task['category']].append(row)
+            measured = [r for r in results if 'error' not in r]
+            failed = {r['task']: result_status(r) for r in results if not r['score']['functional_pass']}
+            resource_exits = []
+            for row in results:
+                execution = row['score'].get('execution', {})
+                if execution.get('returncode') not in (None, 0, 1):
+                    resource_exits.append({
+                        'task': row['task'], 'status': result_status(row),
+                        'returncode': execution['returncode'], 'wall_s': execution['wall_s'],
+                        'wall_timeout': execution['timeout'],
+                    })
             all_rows.extend(results)
             suites[suite] = apply_efficiency({
-                'attempted': count,
-                'functional': sum(r['score']['functional_pass'] for r in results),
-                'strict': sum(r['score']['strict_pass'] for r in results),
-                'truncated': sum(r['finish_reason'] == 'length' for r in results),
-                'transport_or_runner_errors': 0,
-                'median_response_wall_s': statistics.median(r['wall_s'] for r in results),
-                'median_decode_tokens_s': statistics.median(r['response']['timings']['predicted_per_second'] for r in results),
-                'resource_limit_exits': [{'task': r['task'], 'returncode': r['score']['execution']['returncode'],
-                                          'wall_s': r['score']['execution']['wall_s'], 'wall_timeout': r['score']['execution']['timeout']}
-                                         for r in results if r['score'].get('execution', {}).get('returncode') not in (None, 0, 1)],
-                'categories': dict(categories),
+                **score_metrics(results),
+                'length_finishes': sum(r.get('finish_reason') == 'length' for r in results),
+                'transport_or_runner_errors': sum('error' in r for r in results),
+                'median_response_wall_s': statistics.median(r['wall_s'] for r in measured) if measured else None,
+                'median_decode_tokens_s': statistics.median(
+                    r['response']['timings']['predicted_per_second'] for r in measured
+                ) if measured else None,
+                'resource_limit_exits': resource_exits,
+                'categories': {category: score_metrics(rows) for category, rows in categories.items()},
                 'provenance': sources,
-                'failed_task_ids': [r['task'] for r in results if not r['score']['functional_pass']],
+                'failed_task_ids': list(failed),
+                'failed_task_statuses': failed,
             }, results)
         models[name] = {
             'suites': suites,

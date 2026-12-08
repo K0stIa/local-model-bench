@@ -6,6 +6,8 @@ import math
 import pathlib
 import re
 
+from .status import Status
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'bfcl'
 CATEGORIES = ('simple_python', 'multiple', 'parallel', 'parallel_multiple', 'irrelevance')
 SUBSET_SHA256 = 'df5a3df5b38a20b42ba28a313c30894fbfa5153abc13953b41ab7c67c675d14c'
@@ -114,7 +116,7 @@ def _all_match(calls, expected):
 
 def grade(task, message):
     """Never evaluate response text, invoke a function, or access external services."""
-    result = {'functional_pass': False, 'strict_pass': False,
+    result = {'functional_pass': False, 'strict_pass': False, 'status': Status.FORMAT_ERROR,
               'protocol': 'bfcl-native-tool-calls-exact-alternatives-v1'}
     try:
         if message.get('function_call') is not None:
@@ -139,14 +141,21 @@ def grade(task, message):
                 return result
             mapping = task.get('name_mapping')
             if mapping is not None and name not in mapping:
-                return result
+                return dict(result, status=Status.WRONG_ANSWER)
             calls.append(((mapping or {}).get(name, name), args))
-        passed = _all_match(calls, task['source']['ground_truth'])
-        content = message.get('content')
-        strict = (message.get('role') == 'assistant'
-                  and (content is None or isinstance(content, str))
-                  and (bool(calls) or isinstance(content, str) and bool(content.strip())))
-        result.update(functional_pass=passed, strict_pass=passed and strict)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
-        pass
+        return result
+
+    try:
+        passed = _all_match(calls, task['source']['ground_truth'])
+    except (RecursionError, OverflowError):
+        return dict(result, status=Status.WRONG_ANSWER)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return dict(result, status=Status.INFRA_ERROR)
+    content = message.get('content')
+    strict = (message.get('role') == 'assistant'
+              and (content is None or isinstance(content, str))
+              and (bool(calls) or isinstance(content, str) and bool(content.strip())))
+    result.update(functional_pass=passed, strict_pass=passed and strict,
+                  status=Status.PASS if passed else Status.WRONG_ANSWER)
     return result
