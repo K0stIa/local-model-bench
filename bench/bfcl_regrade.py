@@ -102,8 +102,8 @@ def disagreement_report(paths):
             outcomes[adapted, official] += 1
             if adapted != official:
                 note = checked.get('official_ast_note')
-                reason = (error['details'][0] if error else 'Official AST accepted the response.'
-                          + (f' ({note})' if note else ''))
+                reason = (error['details'][0] if error
+                          else 'Official AST accepted the response.' + (f' ({note})' if note else ''))
                 disagreements.append(_table_row(model, task_id, record.get('repeat', ''),
                                                 'pass' if adapted else 'fail',
                                                 'pass' if official else 'fail', reason))

@@ -5,7 +5,7 @@
   ],
   "pending_models": [],
   "full_attempts": 24,
-  "protocol": "adapted public/synthetic; not official leaderboard scores",
+  "protocol": "adapted public/synthetic benchmarks (BFCL graded with the official AST checker port, see bfcl_protocol); not official leaderboard scores",
   "raw_traces_published": false,
   "models": {
     "synthetic-alpha": {

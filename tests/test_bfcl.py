@@ -198,6 +198,11 @@ class BFCLTests(unittest.TestCase):
                     self.assertEqual(score['official_ast_note'], 'undecodable_arguments_counted_as_no_call')
                 else:
                     self.assertNotIn('official_ast_note', score)
+        for arguments in ('[' * 100000, '{"x": ' + '1' * 5000 + '}'):  # any json.loads exception
+            with self.subTest(arguments=arguments[:12]):
+                message = native_message([('f', {})])
+                message['tool_calls'][0]['function']['arguments'] = arguments
+                self.assertTrue(bfcl.grade(task, message)['official_ast_pass'])
         for arguments in (None, 5, {}):  # not strings: stricter than upstream, a format error
             message = native_message([('f', {})])
             message['tool_calls'][0]['function']['arguments'] = arguments

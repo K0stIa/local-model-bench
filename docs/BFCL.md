@@ -64,9 +64,12 @@ valid JSON, because upstream's decoder then finds no call. Duplicate keys and
 `NaN` still count as a call, as they decode with plain `json.loads`. Such a pass
 carries `official_ast_note: "undecodable_arguments_counted_as_no_call"`, and the
 regrade report repeats the note. The rule covers string arguments that are not
-valid JSON (including `""`; `"{}"` is a call with no arguments). This port is
-stricter than upstream in two cases: arguments that are not strings and arguments
-over 1 MiB are `format_error`, not "no call". Because
+valid JSON (including `""`; `"{}"` is a call with no arguments). Any exception from `json.loads` (syntax, nesting too deep, an
+integer over Python's digit limit) counts as undecodable. This rule is an inference from
+upstream's relevance runner, which is not part of the pinned reference files, so its path and
+hash are not recorded here. This port is stricter than upstream in three cases: arguments that
+are not strings and arguments over 1 MiB are `format_error`, not "no call", and on relevant
+categories a call whose arguments repeat a key is a `format_error` (upstream keeps the last value). Because
 `functional_pass` for BFCL now comes from the official AST checker, BFCL results
 under `bfcl-native-tool-calls-ast-v2` are not comparable to earlier adapted-protocol
 results; `scripts/summarize_expanded.py` refuses to combine models with different

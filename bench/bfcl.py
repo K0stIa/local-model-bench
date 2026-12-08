@@ -130,10 +130,10 @@ def _has_undecodable_arguments(raw_calls):
         if isinstance(arguments, str) and len(arguments) <= 1024 * 1024:
             try:
                 json.loads(arguments)
-            except json.JSONDecodeError:
-                return True
             except (ValueError, RecursionError):
-                pass
+                # Upstream treats any exception from json.loads as "no function call":
+                # invalid JSON, too-deep nesting, and integers over the digit limit.
+                return True
     return False
 
 
