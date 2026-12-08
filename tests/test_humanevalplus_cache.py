@@ -61,6 +61,9 @@ def run_fixture(source, *, cpu_seconds, capture_reference=False, reference_ready
             status = 'wrong_answer'
         except TimeoutError:
             status = 'timeout_cpu'
+        except Exception as error:
+            status = 'runtime_error'
+            stderr.write(f'{type(error).__name__}: {error}\n')
     result = {'status': status, 'passed': status == 'pass', 'stderr': stderr.getvalue()}
     if capture_reference:
         result['captured_stdout'] = stdout.getvalue().encode()
@@ -126,6 +129,22 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertEqual(len({score['reference_cache_key'] for score in scores}), 4)
         self.assertTrue(all(score['functional_pass'] for score in scores))
         self.assertEqual(sum(call.kwargs.get('capture_reference', False) for call in execute.call_args_list), 4)
+
+    def test_generator_code_changes_invalidate_cache(self):
+        fixture = task()
+        answer = {'content': 'def solve(x): return x + 1'}
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            initial = humanevalplus.grade(fixture, answer)
+            with patch.object(humanevalplus, 'VALUE_CODEC', humanevalplus.VALUE_CODEC + '\n# edited\n'):
+                codec_changed = humanevalplus.grade(fixture, answer)
+        self.assertNotEqual(initial['reference_cache_key'], codec_changed['reference_cache_key'])
+
+    def test_unsupported_reference_value_types_are_reference_failures(self):
+        fixture = task('    return {x}\n')
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return {x}'})
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertFalse(score['functional_pass'])
 
     def test_expected_values_reach_candidate_with_original_types(self):
         fixture = task('    return {"values": ([x, -0.0, float("inf")], 10 ** 5000)}\n')
@@ -291,6 +310,67 @@ class ReferenceValueTests(unittest.TestCase):
     def test_decoder_rejects_unknown_tags(self):
         with self.assertRaisesRegex(ValueError, 'Unknown reference value tag'):
             reference_values.decode('{"call":"import os"}')
+
+
+class LiveHumanEvalPlusTests(unittest.TestCase):
+    """Real bubblewrap: reference generation, cache reuse, candidate verdicts, isolation."""
+
+    @classmethod
+    def setUpClass(cls):
+        probe = sandbox.execute('pass')
+        if probe.get('status_reason') == 'sandbox_not_started':
+            raise unittest.SkipTest(probe['stderr'].strip() or 'sandbox unavailable')
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Path(directory.name)
+        patcher = patch.dict(os.environ, {'BENCH_HUMANEVALPLUS_CACHE_DIR': str(self.cache)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        from bench.suites import load_suite
+        self.task = next(t for t in load_suite('humanevalplus') if t['id'] == 'HumanEval/2')
+        self.row = self.task['source']
+
+    def grade(self, code):
+        return humanevalplus.grade(self.task, {'content': code})
+
+    def test_canonical_passes_wrong_fails_and_the_cache_is_reused(self):
+        canonical = self.grade(self.row['prompt'] + self.row['canonical_solution'])
+        self.assertTrue(canonical['functional_pass'], canonical)
+        entry = self.cache / f"{canonical['reference_cache_key']}.ref"
+        data = entry.read_bytes()
+        wrong = self.grade('def truncate_number(number):\n    return number + 1\n')
+        self.assertEqual(wrong['status'], 'wrong_answer')
+        self.assertEqual(wrong['reference_cache_key'], canonical['reference_cache_key'])
+        self.assertEqual(entry.read_bytes(), data)
+
+    def test_candidate_process_has_no_canonical_source_or_cache_file(self):
+        probe = (
+            'import __main__, os\n'
+            'text = repr(vars(__main__))\n'
+            'assert "canonical" not in text and "return number % 1.0" not in text, "source leaked"\n'
+            'visible = [name for top in ("/work", "/tmp", "/home") if os.path.isdir(top)\n'
+            '           for _, _, names in os.walk(top) for name in names if name.endswith(".ref")]\n'
+            'assert not visible, visible\n'
+            'def truncate_number(number):\n'
+            '    return number % 1.0\n'
+        )
+        score = self.grade(probe)
+        self.assertTrue(score['functional_pass'], score['execution'])
+
+    def test_reference_is_generated_in_its_own_sandbox_run(self):
+        calls = []
+        real = humanevalplus.execute
+
+        def spy(source, **kwargs):
+            calls.append(kwargs.get('capture_reference', False))
+            return real(source, **kwargs)
+
+        with patch.object(humanevalplus, 'execute', side_effect=spy):
+            self.grade(self.row['prompt'] + self.row['canonical_solution'])
+            self.grade(self.row['prompt'] + self.row['canonical_solution'])
+        self.assertEqual(calls, [True, False, False])
 
 
 class ReferenceCaptureTests(unittest.TestCase):

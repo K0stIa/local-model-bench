@@ -20,9 +20,13 @@ Each HumanEval+ process gets 60 seconds of CPU time, 90 seconds of wall time and
 
 The first evaluation of a task generates its expected outputs once. Later models and attempts reuse the entry. The default directory is `.cache/humanevalplus/`, which Git ignores. Set `BENCH_HUMANEVALPLUS_CACHE_DIR` to use a different directory or to share entries across worktrees.
 
-`score.reference_cache_key` is the SHA256 of the task ID, dataset file SHA256, grader protocol, cache format version and exact serialized inputs in base-then-plus order. Cache entries hold compressed, type-preserving JSON values. The cache uses a fixed gzip timestamp and verifies a payload checksum on reads. A per-key lock and atomic replacement protect concurrent runs and interrupted writes.
+`score.reference_cache_key` is the SHA256 of the task ID, dataset file SHA256, grader protocol, cache format version, a digest of the generator code (the value codec and the reference template) and exact serialized inputs in base-then-plus order. Changing the generator therefore never reuses stale entries. Cache entries hold compressed, type-preserving JSON values. The cache uses a fixed gzip timestamp and verifies a payload checksum on reads. A per-key lock and atomic replacement protect concurrent runs and interrupted writes. The checksum detects corruption but does not authenticate: anyone who can write the cache directory can forge expected outputs, so keep it private to the benchmark user. The default directory must be writable; a read-only checkout makes every HumanEval+ task an `infra_error` (`reference_not_ready`), so set `BENCH_HUMANEVALPLUS_CACHE_DIR` in that case. Lock files are left in the directory.
 
 The reference process returns compressed values over a pipe with a 64 MiB capture limit. The host keeps the cache outside bubblewrap and gives each candidate process a copy of the expected values. The canonical solution source is supplied only for reference execution.
+
+The sandbox runs `python3 -I`, which ignores `PYTHONHASHSEED`, so each process hashes strings differently. All 163 differential plus-task references were generated twice in separate sandboxes on a cold cache and compared byte for byte: no byte differed. A new reference whose output order depends on iterating a set of strings would show up as a byte difference or an intermittent `wrong_answer`. The value codec accepts only the exact builtin types float, int, str, bool, None, list, tuple, dict and bytes; any other type (set, complex, NumPy values, subclasses) is a `reference_failed` `infra_error`. `bench.verify_references` exercises all 163 differential references through this path.
+
+The candidate can still `import __main__` in its own process and read or replace the expected values and the comparison helpers, as it could before this change. The isolation guarantee here covers the canonical solution source and the cache directory, not in-process comparison.
 
 HumanEval/32 uses the polynomial residual oracle and records a null cache key. A reference execution failure is `infra_error` with reason `reference_failed`. An unavailable sandbox or missing or invalid reference data uses `reference_not_ready`.
 
@@ -40,7 +44,7 @@ The reference verifier checks 164 plain HumanEval solutions, all 164 HumanEval+ 
 
 ## Compare historical HumanEval+ grades
 
-Pass the original local result JSONL files to replay every stored answer against the current grader. The command uses recorded scores as the old-grader baseline and runs no inference.
+Pass the original local result JSONL files to replay every stored answer against the current grader. The command uses recorded scores as the old-grader baseline and runs no inference; it does not re-run the v1 grader, so timing differences between machines also appear as differences. **No replay of the historical answers has been run yet: it needs the original raw traces.**
 
 ```sh
 python3 -B -m bench.regrade_humanevalplus path/to/full-humanevalplus*.jsonl > grade-comparison.jsonl

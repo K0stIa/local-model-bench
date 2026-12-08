@@ -6,6 +6,7 @@ import base64
 import fcntl
 import gzip
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -61,8 +62,15 @@ def compare(out, expected, atol):
 '''
 
 
+def _generator_digest():
+    """Hash of the code that produces cached outputs: the value codec and the reference template."""
+    return hashlib.sha256((VALUE_CODEC + _GENERATOR_SOURCE).encode('utf-8')).hexdigest()
+
+
 def _cache_key(task_id, serialized_inputs):
-    identity = reference_values.encode([task_id, SHA256, PROTOCOL, CACHE_FORMAT, serialized_inputs])
+    identity = reference_values.encode(
+        [task_id, SHA256, PROTOCOL, CACHE_FORMAT, _generator_digest(), serialized_inputs],
+    )
     return hashlib.sha256(identity.encode('ascii')).hexdigest()
 
 
@@ -138,6 +146,9 @@ print({REFERENCE_PAYLOAD.decode('ascii')!r} + base64.b64encode(packed.getvalue()
     except (EOFError, OSError, ValueError, zlib.error) as error:
         return _reference_failure('reference_not_ready', execution, str(error))
     return payload, None
+
+
+_GENERATOR_SOURCE = inspect.getsource(_generate_reference)
 
 
 def _reference_outputs(row, serialized_inputs, count, key):
