@@ -94,7 +94,8 @@ The report counts truncated attempts, unusable responses, duplicate attempts,
 and checker exceptions separately from compared attempts. A retry can supply
 a response missing from an earlier trace. When more than one usable response
 shares a model, task, repeat, and sampling seed, the first one wins. A row
-without a sampling seed uses its manifest's `seed` (42 when absent). Only the
+without a sampling seed uses its manifest's `profile.seed` (42 when absent); the
+manifest `seed` only selects tasks. Only the
 fresh grade decides whether an attempt is a checker exception, so a recorded
 exception does not block re-grading after a port fix. Truncated attempts are
 counted as truncated only.

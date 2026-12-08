@@ -9,6 +9,7 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from bench import bfcl
 from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
@@ -141,8 +142,12 @@ def audit(root):
         # Adapted and official-AST BFCL verdicts are not comparable side by side.
         raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
-            'protocol': 'adapted public/synthetic benchmarks (BFCL graded with the official AST checker port, see bfcl_protocol); not official leaderboard scores',
+            'protocol': (BFCL_AST_LABEL if protocols == {bfcl.PROTOCOL} else ADAPTED_LABEL),
             'raw_traces_published': False, 'models': models}
+
+ADAPTED_LABEL = 'adapted public/synthetic; not official leaderboard scores'
+BFCL_AST_LABEL = 'adapted public/synthetic benchmarks (BFCL graded with the official AST checker port, see bfcl_protocol); not official leaderboard scores'
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
