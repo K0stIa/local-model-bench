@@ -133,8 +133,10 @@ python3 -m bench compare A.jsonl B.jsonl C.jsonl --json
 Each pair shows `b` (A alone passes), `c` (B alone passes), the exact `p`, the
 Holm-adjusted `p_holm`, and `Δ` (A minus B in percentage points). The command
 reports `significant` when `p_holm < 0.05`, and `not established` otherwise.
-This verdict covers the McNemar condition of the claim rule. Apply the seed
-interval condition separately when it applies.
+This verdict covers only the McNemar condition of the claim rule. Apply the
+seed-interval condition separately when it applies. `compare` does not yet
+report counts by status or the sensitivity analysis with ambiguous outcomes
+excluded; recompute those separately.
 
 The command pairs attempts by task ID, sampling seed, and repeat index. For
 legacy rows it uses the seed from the request, result row, or manifest, in
@@ -148,7 +150,10 @@ recorded retry policy. The command rejects duplicate result keys.
 The command scores `score.status` and legacy fields using the primary scoring
 rules above. It counts a planned attempt with a missing result and no recorded
 cause as FAIL. It excludes attempts left unrun after a recorded infrastructure
-or run-budget stop. The manifest supplies planned keys through `attempts` or,
+or run-budget stop: the model did not fail those tasks, the harness stopped
+before it could try them. A run that spends the whole `--budget` therefore
+shows a large `dropped` count and the `underpowered / incomplete` flag instead
+of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
 planned keys can use sampling seeds observed in the results when the manifest
 has none.
@@ -164,10 +169,17 @@ keeps the pair in the Holm family.
 With several seeds the command reports each seed and two summaries over the
 matched attempts. Per-seed results with repeats and the aggregate `majority`
 result use one vote per task, with PASS requiring more than half the attempts
-to pass. The `mean` result reports the average difference between the models'
-per-task pass fractions. Every task has equal weight. The mean gap is
-descriptive. Its row labels the counts, p-values, and verdict as a majority
-test. Holm runs separately across all model pairs for each seed or summary.
+to pass. The `mean` result reports only the average difference between the
+models' per-task pass fractions (every task has equal weight). It is
+descriptive: it has no counts, p-value or verdict, because the majority test
+can point the other way. Holm runs separately across all model pairs for each
+seed and for the majority summary.
+
+Two files with no sampling seed in common cannot be paired and are an error.
+`compare` warns on stderr when two manifests plan different task sets or use
+different protocols; check `dropped` before trusting such a comparison. An
+unknown `score.status` is an error, and a legacy `"error": null` is not a
+runner error.
 The protocol's claim uses the designated primary seed with one outcome per
 task. The other seed results and summaries describe sensitivity to sampling.
 

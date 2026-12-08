@@ -58,6 +58,8 @@ class Run:
     path: Path
     suite: str | None
     attempts: dict[Attempt, Outcome]
+    planned_tasks: frozenset[str] = frozenset()
+    protocol: str | None = None
 
     @property
     def seeds(self) -> set[int]:
@@ -70,21 +72,31 @@ class Comparison:
     file_b: str
     analysis: str
     sampling_seed: int | None
-    b: int
-    c: int
-    p: float
+    b: int | None
+    c: int | None
+    p: float | None
     delta_pp: float | None
     retained: int
     dropped: int
-    p_holm: float = 1.0
+    p_holm: float | None = 1.0
 
     @property
     def verdict(self) -> str:
+        """The mean summary is descriptive: it has no test, so no verdict."""
+        if self.p_holm is None:
+            return 'descriptive'
         return 'significant' if self.p_holm < ALPHA else 'not established'
 
     @property
     def incomplete(self) -> bool:
         return self.dropped * 20 > self.retained + self.dropped
+
+
+def _status_outcome(status: object, where: str) -> Outcome:
+    """Score one recorded status: PASS, FAIL, or None when excluded (infra_error)."""
+    if status not in tuple(Status):
+        raise ValueError(f'{where}: unknown score.status {status!r}')
+    return None if status == Status.INFRA_ERROR else status == Status.PASS
 
 
 def _attempt_key(task: str, seed: int, repeat: int) -> Attempt:
@@ -151,10 +163,10 @@ def read_run(path: Path) -> Run:
 
                 score = row.get('score', {})
                 if 'status' in score:
-                    status = score['status']
-                    attempts[key] = None if status == Status.INFRA_ERROR else status == Status.PASS
+                    attempts[key] = _status_outcome(score['status'], 'result row')
                 else:
-                    attempts[key] = None if 'error' in row else score.get('functional_pass') is True
+                    # A legacy runner error is an infrastructure failure; "error": null is not.
+                    attempts[key] = None if row.get('error') is not None else score.get('functional_pass') is True
             except (AttributeError, TypeError, ValueError) as exc:
                 raise ValueError(f'{path}:{number}: {exc}') from exc
 
@@ -177,7 +189,8 @@ def read_run(path: Path) -> Run:
     suite = manifest.get('suite')
     if suite is not None and not isinstance(suite, str):
         raise ValueError(f'{path}: expected a suite name in the manifest')
-    return Run(path, suite, attempts)
+    return Run(path, suite, attempts, planned_tasks=frozenset(manifest.get('task_ids') or ()),
+               protocol=manifest.get('protocol'))
 
 
 def pair_tasks(a: Run, b: Run) -> dict[int, PairedTasks]:
@@ -202,6 +215,7 @@ def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
                    tasks: PairedTasks, total: int) -> Comparison:
     a_only = b_only = 0
     mean_gap = Fraction(0)
+    descriptive = analysis == 'mean'
     for attempts in tasks.values():
         left, right = zip(*attempts)
         left_passes, right_passes = sum(left), sum(right)
@@ -209,11 +223,16 @@ def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
         left_pass, right_pass = 2 * left_passes > count, 2 * right_passes > count
         a_only += left_pass and not right_pass
         b_only += right_pass and not left_pass
-        if analysis == 'mean':
+        if descriptive:
             mean_gap += Fraction(left_passes - right_passes, count)
-    gap = mean_gap if analysis == 'mean' else a_only - b_only
+    gap = mean_gap if descriptive else a_only - b_only
     retained = len(tasks)
     delta = float(100 * gap / retained) if retained else None
+    if descriptive:
+        # The mean gap has no test of its own; running McNemar on majority votes
+        # would pair a mean Δ with a verdict that can point the other way.
+        return Comparison(str(a.path), str(b.path), analysis, seed, None, None, None, delta,
+                          retained, total - retained, p_holm=None)
     return Comparison(str(a.path), str(b.path), analysis, seed, a_only, b_only,
                       mcnemar(a_only, b_only), delta, retained, total - retained)
 
@@ -225,6 +244,10 @@ def compare_runs(runs: list[Run]) -> list[Comparison]:
     if len({run.suite for run in runs if run.suite is not None}) > 1:
         raise ValueError('compare requires runs from the same suite')
 
+    for a, b in combinations(runs, 2):
+        if not a.seeds & b.seeds:
+            raise ValueError(f'{a.path} and {b.path} share no sampling seed '
+                             f'({sorted(a.seeds)} vs {sorted(b.seeds)}); the runs cannot be paired')
     seeds = sorted(set().union(*(run.seeds for run in runs)))
     families = {(analysis, None): [] for analysis in ('majority', 'mean')} if len(seeds) > 1 else {}
     families.update({('seed', seed): [] for seed in seeds or [None]})
@@ -242,7 +265,24 @@ def compare_runs(runs: list[Run]) -> list[Comparison]:
 
     comparisons = []
     for family in families.values():
+        if family and family[0].p is None:
+            comparisons.extend(family)
+            continue
         for comparison, adjusted in zip(family, holm(row.p for row in family)):
             comparison.p_holm = adjusted
             comparisons.append(comparison)
     return comparisons
+
+
+def comparability_warnings(runs: list[Run]) -> list[str]:
+    """Describe differences that make a pairing suspect (different tasks or protocols)."""
+    warnings = []
+    for a, b in combinations(runs, 2):
+        if a.planned_tasks and b.planned_tasks and a.planned_tasks != b.planned_tasks:
+            warnings.append(f'{a.path} and {b.path} planned different task sets '
+                            f'({len(a.planned_tasks - b.planned_tasks)} only in the first, '
+                            f'{len(b.planned_tasks - a.planned_tasks)} only in the second)')
+        if a.protocol != b.protocol and None not in (a.protocol, b.protocol):
+            warnings.append(f'{a.path} and {b.path} used different protocols '
+                            f'({a.protocol!r} vs {b.protocol!r})')
+    return warnings

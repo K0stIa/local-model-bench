@@ -13,8 +13,13 @@ class ExactTests(unittest.TestCase):
     def test_mcnemar_matches_scipy_and_statsmodels_exact_reference_values(self):
         from bench.stats import mcnemar
 
-        # scipy.stats.binomtest(k, n, p=0.5) and statsmodels' exact McNemar
-        # use 2 * Binomial(n, 0.5).cdf(min(b, c)), capped at 1.
+        # scipy and statsmodels are not installed here, so these values are NOT
+        # copied from their output. They are the closed form both libraries
+        # document for the exact test, 2 * Binomial(n, 0.5).cdf(min(b, c)) capped
+        # at 1 (scipy.stats.binomtest(k, n, 0.5) and statsmodels' mcnemar(exact=True)
+        # agree with it), written out by hand: 0/6 -> 2/64, 1/7 -> 2*9/256, etc.
+        # test_exact_binomial_matches_brute_force_sums checks the same formula
+        # against integer sums. Re-check with scipy where it is available.
         for b, c, expected in [(0, 0, 1), (4, 4, 1), (4, 5, 1),
                                (0, 6, 0.03125), (1, 7, 0.0703125),
                                (3, 14, 0.012725830078125), (10, 20, 0.09873714670538902)]:
@@ -25,10 +30,18 @@ class ExactTests(unittest.TestCase):
     def test_agresti_approval_surveys_literature_example(self):
         from bench.stats import mcnemar
 
-        # Agresti, Categorical Data Analysis (1990), p. 350, also used in R's
-        # mcnemar.test docs. The paired table is [[794, 150], [86, 570]].
-        # Reference p uses the exact doubled lower tail for 86 out of 236.
-        self.assertAlmostEqual(mcnemar(150, 86), 3.715936139571442e-05, delta=1e-18)
+        # Agresti, Categorical Data Analysis (1990), p. 350, also in R's
+        # mcnemar.test documentation: approval ratings before and after a speech,
+        # paired table [[794, 150], [86, 570]]. The published asymptotic statistic
+        # is z^2 = (86 - 150)^2 / (86 + 150) = 17.36 (p = 3.1e-5), so the example's
+        # published conclusion is strong evidence of a change. The exact test must
+        # agree in direction and order of magnitude; its own value is
+        # 2 * P(Binomial(236, 0.5) <= 86), recomputed here by brute force.
+        self.assertAlmostEqual((86 - 150) ** 2 / (86 + 150), 17.36, places=2)
+        exact = min(1, 2 * sum(comb(236, i) for i in range(87)) / 2 ** 236)
+        self.assertEqual(mcnemar(150, 86), exact)
+        self.assertLess(mcnemar(150, 86), 1e-4)
+        self.assertGreater(mcnemar(150, 86), 1e-5)
 
     def test_exact_binomial_matches_brute_force_sums(self):
         from bench.stats import exact_binomial_test
@@ -256,13 +269,16 @@ class CompareTests(unittest.TestCase):
         b = self.write_run('B', right[::-1])
         rows = self.load_comparison(a, b)
         by_analysis = {(r['analysis'], r['sampling_seed']): r for r in rows}
-        expected = {('majority', None): (1, 0, 50), ('mean', None): (1, 0, 50),
-                    ('seed', 1): (1, 0, 50), ('seed', 2): (1, 0, 50)}
-        self.assertEqual(by_analysis.keys(), expected.keys())
+        expected = {('majority', None): (1, 0, 50), ('seed', 1): (1, 0, 50), ('seed', 2): (1, 0, 50)}
+        self.assertEqual(by_analysis.keys(), expected.keys() | {('mean', None)})
         for key, outcomes in expected.items():
             row = by_analysis[key]
             self.assertEqual((row['b'], row['c'], row['delta_pp']), outcomes)
             self.assertEqual((row['retained'], row['dropped'], row['p']), (2, 1, 1))
+        mean = by_analysis['mean', None]
+        self.assertEqual((mean['delta_pp'], mean['retained'], mean['dropped']), (50, 2, 1))
+        self.assertEqual((mean['b'], mean['c'], mean['p'], mean['p_holm'], mean['verdict']),
+                         (None, None, None, None, 'descriptive'))
 
     def test_repeat_and_sampling_seed_keys_do_not_pair_unmatched_attempts(self):
         a = self.write_run('A', [result('x', 'wrong_answer', 1, 0), result('x', 'pass', 1, 1),
@@ -271,24 +287,30 @@ class CompareTests(unittest.TestCase):
                                  result('x', 'wrong_answer', 2, 0), result('y', 'pass', 2, 0)])
         majority, mean, seed1, seed2 = self.load_comparison(a, b)
         self.assertEqual((majority['b'], majority['c'], majority['delta_pp']), (1, 0, 100))
-        self.assertEqual((mean['b'], mean['c'], mean['delta_pp']), (1, 0, 50))
+        self.assertEqual(mean['delta_pp'], 50)
         self.assertEqual((seed1['b'], seed1['c'], seed1['delta_pp']), (0, 0, 0))
         self.assertEqual((seed2['b'], seed2['c'], seed2['delta_pp']), (1, 0, 100))
         self.assertTrue(all((r['retained'], r['dropped']) == (1, 1)
                             for r in (majority, mean, seed1, seed2)))
 
-    def test_mean_delta_labels_the_majority_test_when_their_directions_disagree(self):
+    def test_mean_delta_is_descriptive_and_never_carries_a_verdict_of_its_own(self):
         a = self.write_run('A', [result(str(i), 'pass' if i < 6 and seed <= 3 else 'wrong_answer', seed)
                                  for seed in range(1, 5) for i in range(10)])
         b = self.write_run('B', [result(str(i), 'pass' if seed <= 2 else 'wrong_answer', seed)
                                  for seed in range(1, 5) for i in range(10)])
         majority, mean, *_ = self.load_comparison(a, b)
         self.assertEqual((majority['delta_pp'], mean['delta_pp']), (60, -5))
-        self.assertEqual((mean['test_basis'], mean['p_holm'], mean['verdict']),
-                         ('task_majority', 0.03125, 'significant'))
+        # The majority test favours A; the descriptive mean gap points the other
+        # way, so it must not be printed with a verdict that could be misread.
+        self.assertEqual((majority['verdict'], mean['verdict']), ('significant', 'descriptive'))
+        self.assertEqual((mean['p'], mean['p_holm'], mean['b'], mean['c'], mean['test_basis']),
+                         (None, None, None, None, None))
         proc = self.compare(a, b, output_json=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn('[mean Δ, majority test] b=6 c=0', proc.stdout)
+        mean_line = next(line for line in proc.stdout.splitlines() if '[mean Δ, descriptive]' in line)
+        self.assertIn('Δ=-5.00 pp', mean_line)
+        self.assertNotIn('p=', mean_line)
+        self.assertNotIn('significant', mean_line.replace('descriptive', ''))
 
     def test_holm_family_size_is_per_seed_and_aggregate_method(self):
         left = [result(str(i), 'pass', seed) for seed in (1, 2) for i in range(8)]
@@ -296,7 +318,7 @@ class CompareTests(unittest.TestCase):
         a, b, c = self.write_run('A', left), self.write_run('B', right), self.write_run('C', right[:8])
         rows = self.load_comparison(a, b, c)
         self.assertEqual(len(rows), 12)
-        for row in rows:
+        for row in (r for r in rows if r['analysis'] != 'mean'):
             if row['file_b'] == str(b):
                 self.assertEqual((row['p'], row['p_holm']), (0.0078125, 0.0234375))
                 self.assertEqual(row['verdict'], 'significant')
@@ -310,6 +332,42 @@ class CompareTests(unittest.TestCase):
             proc = self.compare(*paths)
             self.assertEqual(proc.returncode, 2)
             self.assertIn(message, proc.stderr)
+
+    def test_runs_with_no_shared_sampling_seed_are_an_error(self):
+        a = self.write_run('A', [result('x', 'pass', 42)])
+        b = self.write_run('B', [result('x', 'pass', 7)])
+        proc = self.compare(a, b)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn('share no sampling seed', proc.stderr)
+
+    def test_unknown_status_and_legacy_null_error_and_empty_file(self):
+        a = self.write_run('A', [result('x', 'pass')])
+        bad = self.write_run('B', [result('x', 'passed')])
+        proc = self.compare(a, bad)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown score.status 'passed'", proc.stderr)
+        legacy = self.write_run('C', [{'type': 'result', 'task': 'x', 'sampling_seed': 42,
+                                       'repeat': 0, 'error': None, 'score': {'functional_pass': True}}])
+        row, = self.load_comparison(a, legacy)
+        self.assertEqual((row['retained'], row['b'], row['c']), (1, 0, 0))
+        empty = self.write_run('D', [])
+        proc = self.compare(a, empty)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_same_file_twice_has_no_discordant_pairs(self):
+        a = self.write_run('A', [result('x', 'pass'), result('y', 'wrong_answer')])
+        row, = self.load_comparison(a, a)
+        self.assertEqual((row['b'], row['c'], row['p'], row['verdict']), (0, 0, 1, 'not established'))
+
+    def test_different_planned_tasks_or_protocols_warn_on_stderr(self):
+        a = self.write_run('A', [{'type': 'manifest', 'task_ids': ['x', 'y'], 'protocol': 'p1'},
+                                 result('x', 'pass'), result('y', 'pass')])
+        b = self.write_run('B', [{'type': 'manifest', 'task_ids': ['x', 'z'], 'protocol': 'p2'},
+                                 result('x', 'pass'), result('z', 'pass')])
+        proc = self.compare(a, b)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('planned different task sets', proc.stderr)
+        self.assertIn("different protocols ('p1' vs 'p2')", proc.stderr)
 
     def test_compare_rejects_different_declared_suites_and_malformed_jsonl(self):
         a = self.write_run('A', [{'type': 'manifest', 'suite': 'bfcl'}, result('x', 'pass')])

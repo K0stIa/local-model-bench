@@ -41,25 +41,28 @@ def _report(path):
 
 def _compare(args):
     from dataclasses import asdict
-    from .stats import compare_runs, read_run
+    from .stats import comparability_warnings, compare_runs, read_run
 
     if len(args.paths) < 2:
         args.error('compare requires at least two JSONL files')
     try:
-        comparisons = compare_runs([read_run(path) for path in args.paths])
+        runs = [read_run(path) for path in args.paths]
+        comparisons = compare_runs(runs)
     except (OSError, ValueError) as exc:
         args.error(str(exc))
+    for warning in comparability_warnings(runs):
+        print(f'warning: {warning}', file=sys.stderr)
 
     if args.json:
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
-                               test_basis='task_majority')
+                               test_basis='task_majority' if row.p is not None else None)
                           for row in comparisons], indent=2))
         return
 
     for row in comparisons:
         label = f'seed {row.sampling_seed}' if row.sampling_seed is not None else row.analysis
         if row.analysis == 'mean':
-            label = 'mean Δ, majority test'
+            label = 'mean Δ, descriptive'
         delta = f'{row.delta_pp:+.2f} pp' if row.delta_pp is not None else 'n/a'
         notes = []
         if not row.retained:
@@ -67,8 +70,9 @@ def _compare(args):
         if row.incomplete:
             notes.append('underpowered / incomplete')
         note = f' ({", ".join(notes)})' if notes else ''
-        print(f'{row.file_a} vs {row.file_b} [{label}] b={row.b} c={row.c} '
-              f'p={row.p:.6g} p_holm={row.p_holm:.6g} Δ={delta} '
+        counts = (f'b={row.b} c={row.c} p={row.p:.6g} p_holm={row.p_holm:.6g} '
+                  if row.p is not None else '')
+        print(f'{row.file_a} vs {row.file_b} [{label}] {counts}Δ={delta} '
               f'retained={row.retained} dropped={row.dropped} {row.verdict}{note}')
 
 
