@@ -8,3 +8,4 @@ __pycache__/
 *.key
 models/
 .cache/
+/results/*/AUDIT.md

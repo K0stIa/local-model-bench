@@ -88,6 +88,8 @@ HumanEval+ (164 tasks, 124,253 cases), a frozen 100-case BFCL subset and 32-case
 
 [Audited six-model public benchmark results](results/public-20261107/REPORT.md) include all 164 HumanEval+ tasks, the fixed BFCL sample and assist-mini v2. Qwen27 and Gemma12 are complete; the report records checkpoint recovery and comparisons with earlier smoke tests.
 
+Before publishing a run, use the standalone trace auditor and manually review the seeded sample. See the [publication audit procedure](docs/PUBLICATION.md#audit-a-run-before-publication).
+
 ## Inkling 2 Mini on UM790 Pro
 
 [Inkling 2 Mini vs local Qwen MTP](results/inkling2-mini-um790-20261121/REPORT.md) adds a paired Vulkan comparison, a short same-runtime control and separately labeled quality extension.

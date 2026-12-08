@@ -1,0 +1,113 @@
+{
+  "completed_models": ["synthetic-alpha", "synthetic-beta"],
+  "pending_models": [],
+  "full_attempts": 24,
+  "protocol": "Synthetic audit test fixture",
+  "raw_traces_published": false,
+  "models": {
+    "synthetic-alpha": {
+      "suites": {
+        "humanevalplus": {
+          "attempted": 3,
+          "functional": 2,
+          "strict": 1,
+          "truncated": 1,
+          "transport_or_runner_errors": 0,
+          "categories": {},
+          "median_response_wall_s": 0.2,
+          "median_decode_tokens_s": 20,
+          "wall_seconds": 0.6,
+          "prompt_tokens": 36,
+          "completion_tokens": 6,
+          "total_tokens": 42,
+          "prompt_ms": 30,
+          "predicted_ms": 150,
+          "resource_limit_exits": [],
+          "failed_task_ids": ["HumanEval/903"],
+          "provenance": [
+            {
+              "result_file_sha256": "e8cb6c13b0717bfa6e514d34b64f5650ff61748ed5dbcb409393f9e2bfb87e83",
+              "attempted": 2,
+              "protocol": "humanevalplus-synthetic-fixture-v1"
+            },
+            {
+              "result_file_sha256": "eec936bdf438ee4fbc7ab744dad45a834f7a392e964d42a8c07b89751140f4bf",
+              "attempted": 1,
+              "protocol": "humanevalplus-synthetic-fixture-v1"
+            }
+          ]
+        },
+        "bfcl": {
+          "attempted": 6,
+          "functional": 4,
+          "strict": 3,
+          "truncated": 0,
+          "transport_or_runner_errors": 0,
+          "categories": {
+            "simple_python": {"attempted": 2, "functional": 1, "strict": 1},
+            "multiple": {"attempted": 1, "functional": 1, "strict": 1},
+            "irrelevance": {"attempted": 1, "functional": 1, "strict": 0},
+            "parallel": {"attempted": 1, "functional": 0, "strict": 0},
+            "parallel_multiple": {"attempted": 1, "functional": 1, "strict": 1}
+          }
+        },
+        "assist-mini": {
+          "attempted": 3,
+          "functional": 2,
+          "strict": 1,
+          "truncated": 0,
+          "transport_or_runner_errors": 0,
+          "categories": {
+            "live_read": {"attempted": 2, "functional": 1, "strict": 1},
+            "clarification": {"attempted": 1, "functional": 1, "strict": 0}
+          }
+        }
+      },
+      "bfcl_common_60": 3
+    },
+    "synthetic-beta": {
+      "suites": {
+        "humanevalplus": {
+          "attempted": 3,
+          "functional": 1,
+          "strict": 0,
+          "truncated": 0,
+          "transport_or_runner_errors": 1,
+          "categories": {},
+          "median_response_wall_s": 0.2,
+          "median_decode_tokens_s": 15,
+          "resource_limit_exits": [
+            {"task": "HumanEval/902", "returncode": 137, "wall_s": 60.05, "wall_timeout": false}
+          ],
+          "failed_task_ids": ["HumanEval/902", "HumanEval/903"]
+        },
+        "bfcl": {
+          "attempted": 6,
+          "functional": 4,
+          "strict": 4,
+          "truncated": 0,
+          "transport_or_runner_errors": 0,
+          "categories": {
+            "simple_python": {"attempted": 2, "functional": 2, "strict": 2},
+            "multiple": {"attempted": 1, "functional": 0, "strict": 0},
+            "irrelevance": {"attempted": 1, "functional": 1, "strict": 1},
+            "parallel": {"attempted": 1, "functional": 1, "strict": 1},
+            "parallel_multiple": {"attempted": 1, "functional": 0, "strict": 0}
+          }
+        },
+        "assist-mini": {
+          "attempted": 3,
+          "functional": 2,
+          "strict": 2,
+          "truncated": 0,
+          "transport_or_runner_errors": 0,
+          "categories": {
+            "live_read": {"attempted": 2, "functional": 2, "strict": 2},
+            "clarification": {"attempted": 1, "functional": 0, "strict": 0}
+          }
+        }
+      },
+      "bfcl_common_60": 3
+    }
+  }
+}
