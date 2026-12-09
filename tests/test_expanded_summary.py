@@ -109,6 +109,21 @@ class CoverageTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'fixture-a.*BFCL protocol'):
                     module.audit(root)
 
+                historical_ast = 'bfcl-native-tool-calls-ast-v2'
+                header['protocol'] = historical_ast
+                original_path.write_text('\n'.join(map(json.dumps, [header, first])) + '\n')
+                resumed_path.write_text('\n'.join(map(json.dumps, [header, *remaining])) + '\n')
+                beta_rows[0]['protocol'] = bfcl.PROTOCOL
+                beta_path.write_text('\n'.join(map(json.dumps, beta_rows)) + '\n')
+                with self.assertRaisesRegex(ValueError, 'different BFCL protocols'):
+                    module.audit(root)
+                beta_rows[0]['protocol'] = historical_ast
+                beta_path.write_text('\n'.join(map(json.dumps, beta_rows)) + '\n')
+                historical_report = module.audit(root)
+                self.assertEqual(historical_report['protocol'], module.BFCL_AST_LABEL)
+                for name in models:
+                    self.assertEqual(historical_report['models'][name]['bfcl_protocol'], historical_ast)
+
         self.assertNotIn('private transport details', json.dumps(report))
         for model in report['models'].values():
             for metrics in model['suites'].values():

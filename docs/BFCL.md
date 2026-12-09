@@ -54,14 +54,16 @@ The loader verifies that digest before using it. No network is needed at run tim
   one-to-one bipartite match for parallel calls.
 
 **The official AST verdict drives `functional_pass`** under protocol
-`bfcl-native-tool-calls-ast-v2`. The score stores both raw verdicts as
+`bfcl-native-tool-calls-ast-v3`. The score stores both raw verdicts as
 `official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
 failure type and details. `strict_pass` also requires an assistant-role message
 with string or null content and either valid calls or nonempty response text.
 An empty response can satisfy functional irrelevance. The pinned upstream
 relevance runner counts a nonempty decoded list as a call only when every
 argument string decodes to an object. `"{}"` is a call; `"null"`, scalars and
-arrays make the entire list count as no call. A decode failure (including empty
+arrays make the entire list count as no call and record
+`official_ast_note: "non_object_arguments_counted_as_no_call"`. A decode failure takes
+precedence when both occur. A decode failure (including empty
 or malformed JSON, excessive nesting, or Python's integer digit limit) also
 passes irrelevance and records `official_ast_note: "undecodable_arguments_counted_as_no_call"`.
 Objects with duplicate keys or nested `NaN` still count as calls for irrelevance.
@@ -74,20 +76,20 @@ malformed call entries (including missing or wrong `type`, missing or malformed
 `function`, and missing or non-string names or arguments), more than 100 calls,
 or argument strings longer than 1,048,576 characters. The upstream oracle starts
 at the projected name/argument pairs: it does not enforce these envelope and
-size checks, and projection or decode errors count as no call. Because
-`functional_pass` for BFCL now comes from the official AST checker, BFCL results
-under `bfcl-native-tool-calls-ast-v2` are not comparable to earlier adapted-protocol
-results; `scripts/summarize_expanded.py` refuses to combine models with different
-BFCL protocols in one summary. A non-null
+size checks, and projection or decode errors count as no call. The expanded
+summary keeps AST v3, historical AST v2, and exact-alternatives v1 results
+separate; `scripts/summarize_expanded.py` requires one BFCL protocol per summary. A non-null
 legacy `function_call` fails both checks. If the legacy adapted grader raises,
 `adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
 attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
 raw verdicts retain the checks of the received message.
 
 The entire shipped dataset and the harness's seed-42 selection of 100 cases
-both cover 175 function descriptions; neither contains an array, list, or tuple
-schema missing `items`. On relevant cases, the grader reports such a missing
-schema field as `infra_error` with type `task_data_error:missing_array_items`.
+both cover 175 function descriptions with `items.type` on every top-level `array`
+or `tuple` parameter. The checker accesses `items.type` when it checks a supplied
+parameter of either type, matching the upstream Python checker. If that field is
+missing at that access, the grader emits `infra_error` with `status_reason`
+`missing_array_items` and type `task_data_error:missing_array_items`.
 Unadvertised names remain unmatchable. In parallel categories, the checker
 reports `parallel_function_checker_no_order:cannot_find_match` for an unmatched
 call at the expected count, and `parallel_function_checker_no_order:wrong_count`
@@ -101,8 +103,9 @@ sample gives each category equal weight. Public cases may be present in training
 Pass one or more raw benchmark JSONL files to the re-grade command. It reads
 `response.choices[0].message` and compares a fresh AST verdict with the adapted
 verdict. The command uses the recorded `adapted_pass` when available. For
-legacy traces, it falls back to `functional_pass`. When a v2 trace lacks
-`adapted_pass`, the command recomputes it from the message.
+legacy exact-alternatives traces, it falls back to `functional_pass`. When an
+AST v2 or v3 trace lacks `adapted_pass`, the command recomputes it from the
+message. Disagreement rows include any no-call note from the fresh grade.
 
 The report counts truncated attempts, unusable responses, duplicate attempts,
 and checker exceptions separately from compared attempts. A retry can supply
@@ -142,8 +145,9 @@ calls to unadvertised tools. `python3 -B -m unittest tests.test_bfcl_relevance`
 compares native-message verdicts against the pinned relevance runner, format
 helpers, and OpenAI function-calling decoder vendored in
 `tests/upstream_bfcl_relevance.py`. Snippet hashes are checked offline. When the
-original files are available alongside the upstream checker or in the flat
-`BFCL_UPSTREAM_EXTRA_DIR`, the tests also check exact source substrings.
+original files are explicitly supplied via `BFCL_UPSTREAM_CHECKER` or the
+flat `BFCL_UPSTREAM_EXTRA_DIR`, the tests verify each full source hash before
+checking exact source substrings.
 
 The 100 native reference messages produced two differences from the adapted
 grader. In `multiple_119`, the AST checker accepts scalar fields inside the

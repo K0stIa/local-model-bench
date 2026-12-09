@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import sys
 import tempfile
 import zlib
 
@@ -192,9 +194,15 @@ def _mkdir_private(directory):
 
 def prepare_cache(directory):
     _mkdir_private(directory)
-    mode = directory.stat().st_mode
+    info = directory.stat()
+    if info.st_uid != os.getuid():
+        raise PermissionError(f'{directory}: cache directory is not owned by the current user')
+    mode = stat.S_IMODE(info.st_mode)
     if mode & 0o022:
-        raise PermissionError(f'{directory}: cache directory is group/world-writable')
+        tightened = mode & ~0o022
+        directory.chmod(tightened)
+        print(f'warning: tightened cache directory {directory} from {mode:04o} to {tightened:04o}',
+              file=sys.stderr)
     if not mode & 0o200:
         raise PermissionError(f'{directory}: cache directory has no owner write permission')
 

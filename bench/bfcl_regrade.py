@@ -94,7 +94,7 @@ def disagreement_report(paths):
                 outcomes['checker_exception'] += 1
                 continue
 
-            if bfcl.PROTOCOL in (protocol, score.get('protocol')):
+            if bfcl.AST_PROTOCOLS.intersection((protocol, score.get('protocol'))):
                 fallback = checked['adapted_pass']
             else:
                 fallback = score.get('functional_pass')

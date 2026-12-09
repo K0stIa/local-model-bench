@@ -6,12 +6,13 @@ import math
 import pathlib
 import re
 
-from .bfcl_ast import ast_checker, missing_array_items
+from .bfcl_ast import MissingArrayItems, ast_checker
 from .status import Status
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'bfcl'
 CATEGORIES = ('simple_python', 'multiple', 'parallel', 'parallel_multiple', 'irrelevance')
-PROTOCOL = 'bfcl-native-tool-calls-ast-v2'
+PROTOCOL = 'bfcl-native-tool-calls-ast-v3'
+AST_PROTOCOLS = frozenset({'bfcl-native-tool-calls-ast-v2', PROTOCOL})
 SUBSET_SHA256 = 'df5a3df5b38a20b42ba28a313c30894fbfa5153abc13953b41ab7c67c675d14c'
 
 
@@ -117,6 +118,7 @@ def _all_match(calls, expected):
 
 
 UNDECODABLE_NOTE = 'undecodable_arguments_counted_as_no_call'
+NON_OBJECT_NOTE = 'non_object_arguments_counted_as_no_call'
 
 
 def _native_calls(raw_calls):
@@ -140,7 +142,7 @@ def _irrelevance_no_call(result, native_calls):
     except (ValueError, RecursionError):
         return dict(passed, official_ast_note=UNDECODABLE_NOTE)
     if any(not isinstance(value, dict) for value in parameters):
-        return passed
+        return dict(passed, official_ast_note=NON_OBJECT_NOTE)
     return None
 
 
@@ -189,15 +191,8 @@ def grade(task, message):
         answers = source['ground_truth']
         category = task.get('category', 'simple_python')
         descriptions = [] if category == 'irrelevance' else source['question']['function']
-        for description in descriptions:
-            path = next(missing_array_items(description['parameters']), None)
-            if path is not None:
-                return dict(result, status=Status.INFRA_ERROR, official_ast_error={
-                    'type': 'task_data_error:missing_array_items',
-                    'details': [f"Function {description['name']!r} has no 'items' at {path!r}."],
-                })
     except (TypeError, KeyError):
-        return dict(result, status=Status.INFRA_ERROR, official_ast_error={
+        return dict(result, status=Status.INFRA_ERROR, status_reason='task_data_error', official_ast_error={
             'type': 'task_data_error', 'details': ['BFCL task is missing its reference or function schema.'],
         })
     try:
@@ -212,6 +207,10 @@ def grade(task, message):
     # pass@1 denominator) with an auditable reason rather than infra_error.
     try:
         checked = ast_checker(descriptions, [{name: args} for name, args in calls], answers, category)
+    except MissingArrayItems as exc:
+        return dict(result, status=Status.INFRA_ERROR, status_reason='missing_array_items', official_ast_error={
+            'type': 'task_data_error:missing_array_items', 'details': [str(exc)],
+        })
     except (RecursionError, OverflowError):
         return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
             'type': 'argument_range', 'details': ['Argument nesting or numeric value exceeds checker limits.'],

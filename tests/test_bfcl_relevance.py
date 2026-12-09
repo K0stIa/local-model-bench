@@ -2,9 +2,12 @@
 
 import hashlib
 import inspect
+import json
 import os
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from bench import bfcl
 from tests import upstream_bfcl_relevance as upstream
@@ -20,6 +23,9 @@ SNIPPETS = (
     (upstream.NativeHandler.decode_ast, 'model_handler/api_inference/openai_completion.py',
      'f84ef614f1fae9d1830f26d066aab89c23d431552f6321068b3b72744f4cd811'),
 )
+
+SOURCE_SHA256 = json.loads((bfcl.ROOT / 'PROVENANCE.json').read_text(encoding='utf-8'))[
+    'relevance_checker']['source_sha256']
 
 TASK = {'category': 'irrelevance', 'name_mapping': {'f': 'f'},
         'source': {'ground_truth': []}}
@@ -61,13 +67,35 @@ class RelevanceParityTests(unittest.TestCase):
             with self.subTest(snippet=function.__name__):
                 self.assertEqual(hashlib.sha256(snippet_bytes(function)).hexdigest(), digest)
 
-    def test_vendored_snippets_are_exact_substrings_of_available_upstream_files(self):
+    def assert_pinned_source_contains_snippet(self, function, relative_path, path):
+        source = path.read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), SOURCE_SHA256[relative_path], str(path))
+        self.assertIn(snippet_bytes(function), source)
+
+    def test_source_hash_rejects_changed_file_with_intact_snippet(self):
+        function, relative_path, _ = SNIPPETS[0]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'altered.py'
+            path.write_bytes(snippet_bytes(function) + b'\n# changed surrounding file\n')
+            with self.assertRaises(AssertionError):
+                self.assert_pinned_source_contains_snippet(function, relative_path, path)
+
+    def test_source_comparison_has_no_implicit_checkout(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(unittest.SkipTest):
+            self.upstream_roots()
+
+    def upstream_roots(self):
         roots = []
         if extra := os.environ.get('BFCL_UPSTREAM_EXTRA_DIR'):
             roots.append((Path(extra), True))
         if checker := os.environ.get('BFCL_UPSTREAM_CHECKER'):
             roots.append((Path(checker).parents[2], False))
-        roots.append((Path(__file__).resolve().parents[2] / '_ref/gorilla-6ea5797-extra', True))
+        if not roots:
+            self.skipTest('Set BFCL_UPSTREAM_EXTRA_DIR or BFCL_UPSTREAM_CHECKER for source comparison')
+        return roots
+
+    def test_vendored_snippets_are_exact_substrings_of_available_upstream_files(self):
+        roots = self.upstream_roots()
         for function, relative_path, _ in SNIPPETS:
             with self.subTest(snippet=function.__name__):
                 paths = [root / (Path(relative_path).name if flat else relative_path)
@@ -76,7 +104,7 @@ class RelevanceParityTests(unittest.TestCase):
                 if not available:
                     self.skipTest(f'Pinned {relative_path} is unavailable')
                 for path in available:
-                    self.assertIn(snippet_bytes(function), path.read_bytes())
+                    self.assert_pinned_source_contains_snippet(function, relative_path, path)
 
     def test_native_irrelevance_parity(self):
         cases = {
@@ -159,4 +187,8 @@ class RelevanceParityTests(unittest.TestCase):
             self.assertFalse(score['adapted_pass'])
             self.assertEqual(score['status'], 'pass')
         self.assertEqual(malformed['official_ast_note'], 'undecodable_arguments_counted_as_no_call')
-        self.assertNotIn('official_ast_note', non_object)
+        self.assertEqual(non_object['official_ast_note'], 'non_object_arguments_counted_as_no_call')
+        self.assertEqual(bfcl.grade(TASK, message(call('null'), call('bad')))['official_ast_note'],
+                         'undecodable_arguments_counted_as_no_call')
+        for plain in (message(), message(call())):
+            self.assertNotIn('official_ast_note', bfcl.grade(TASK, plain))

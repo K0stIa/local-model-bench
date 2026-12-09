@@ -348,6 +348,10 @@ class CompareTests(unittest.TestCase):
         # The majority test favours A; the descriptive mean gap points the other
         # way, so it must not be printed with a verdict that could be misread.
         self.assertEqual((majority['verdict'], mean['verdict']), ('significant', 'descriptive'))
+        self.assertIsNone(mean['family_size'])
+        self.assertEqual(majority['family_size'], 1)
+        explicit = self.load_comparison(a, b, '--family-size', 1)
+        self.assertIsNone(next(row for row in explicit if row['analysis'] == 'mean')['family_size'])
         self.assertEqual((mean['p'], mean['p_holm'], mean['b'], mean['c'], mean['test_basis']),
                          (None, None, None, None, None))
         proc = self.compare(a, b, output_json=False)

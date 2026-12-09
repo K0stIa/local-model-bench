@@ -75,7 +75,8 @@ def _compare(args):
         bases = {'majority': 'task_majority_over_seeds_and_repeats', 'seed': 'task_majority_over_repeats'}
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
                                unevaluable=row.unevaluable, test_basis=bases.get(row.analysis),
-                               family_size=family_size, family_size_source=family_size_source)
+                               family_size=family_size if row.p is not None else None,
+                               family_size_source=family_size_source)
                           for row in comparisons], indent=2))
         return
 
@@ -368,7 +369,7 @@ def _run(args):
                     score = record['score'] = grade(task, choice['message'])
                     if score['status'] == Status.INFRA_ERROR:
                         execution = score.get('execution', {})
-                        reason = execution.get('status_reason', 'Grader infrastructure failure')
+                        reason = score.get('status_reason') or execution.get('status_reason', 'Grader infrastructure failure')
                         stderr = execution.get('stderr') or execution.get('reference', {}).get('stderr') or ''
                         record['error'] = (reason + ' ' + stderr[-500:]).rstrip()
                     elif record['finish_reason'] == 'length':

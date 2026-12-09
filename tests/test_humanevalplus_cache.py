@@ -6,6 +6,8 @@ import gzip
 import io
 import math
 import os
+import signal
+import subprocess
 from pathlib import Path
 import struct
 import sys
@@ -96,6 +98,66 @@ class ReferenceCacheTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def test_builtin_subclasses_pass_real_encoder_and_fixture_judge(self):
+        cases = [
+            ('Counter(a=x)', "{'a': x}"),
+            ("defaultdict(int, a=x)", "{'a': x}"),
+            ('OrderedDict(a=x)', "{'a': x}"),
+            ("namedtuple('Pair', 'first second')(x, x)", '(x, x)'),
+        ]
+        cases.extend((f'Sub({value})', value) for value in (
+            'str(x)', 'int(x)', 'float(x)', '[x]', '{x: x}', '(x,)',
+            '{x}', 'frozenset([x])', 'bytes([x])',
+        ))
+        bases = ['str', 'int', 'float', 'list', 'dict', 'tuple', 'set', 'frozenset', 'bytes']
+        for index, (actual, expected) in enumerate(cases):
+            with self.subTest(actual=actual):
+                setup = 'from collections import Counter, defaultdict, OrderedDict, namedtuple\n'
+                if index >= 4:
+                    setup += f'''class Sub({bases[index - 4]}):
+    def explode(self, *args):
+        raise AssertionError('subclass override invoked')
+    __iter__ = __eq__ = __str__ = __int__ = __float__ = items = hex = explode
+'''
+                source = setup + f'def solve(x): return [{{"nested": {actual}}}, True]'
+                fixture = task(f'    return [{{"nested": {expected}}}, True]\n')
+                fixture['id'] = f'HumanEval/subclass-{index}'
+                with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+                    score = humanevalplus.grade(fixture, {'content': source})
+                self.assertEqual(score['status'], 'pass', score)
+
+    def test_normalization_failure_yields_unsupported_and_wrong_answer(self):
+        source = 'def solve(x):\n    out = []\n    out.append(out)\n    return out'
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            score = humanevalplus.grade(task(), {'content': source})
+        self.assertEqual(score['status'], 'wrong_answer')
+
+    def test_grade_tightens_owned_cache_once_and_preserves_group_read(self):
+        answer = {'content': 'def solve(x): return x + 1'}
+        self.cache.chmod(0o775)
+        with (patch.object(humanevalplus, 'execute', side_effect=run_fixture),
+              contextlib.redirect_stderr(io.StringIO()) as warning):
+            for _ in range(2):
+                self.assertEqual(humanevalplus.grade(task(), answer)['status'], 'pass')
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(warning.getvalue().splitlines(), [
+            f'warning: tightened cache directory {self.cache} from 0775 to 0755',
+        ])
+
+    def test_grade_rejects_nonowner_cache_before_reference_work(self):
+        owner = self.cache.stat().st_uid
+        for mode in (0o755, 0o775, 0o777):
+            with self.subTest(mode=mode):
+                self.cache.chmod(mode)
+                with (patch.object(os, 'getuid', return_value=owner + 1),
+                      patch.object(humanevalplus, 'execute') as execute):
+                    score = humanevalplus.grade(task(), {'content': 'def solve(x): return x + 1'})
+                execute.assert_not_called()
+                self.assertEqual(score['status'], 'infra_error')
+                self.assertEqual(score['execution']['status_reason'], 'reference_not_ready')
+                self.assertIn('not owned by the current user', score['execution']['stderr'])
+                self.assertEqual(self.cache.stat().st_mode & 0o777, mode)
+
     def test_reference_failure_is_infrastructure_and_never_runs_candidate(self):
         failure = {'status': 'timeout_cpu', 'passed': False, 'stderr': ''}
         with patch.object(humanevalplus, 'execute', return_value=failure) as execute:
@@ -155,9 +217,9 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertNotEqual(initial['reference_cache_key'], codec_changed['reference_cache_key'])
 
     def test_unsupported_reference_value_types_are_reference_failures(self):
-        fixture = task('    return {x}\n')
+        fixture = task('    return complex(x)\n')
         with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
-            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return {x}'})
+            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return complex(x)'})
         self.assertEqual(score['status'], 'infra_error')
         self.assertFalse(score['functional_pass'])
 
@@ -353,11 +415,94 @@ class FullReferenceVerificationTests(unittest.TestCase):
         self.assertEqual(failures, [219, 277, 285, 499, 716, 750, 794])
 
 
+class CandidateCaptureTests(unittest.TestCase):
+    def test_partial_chunk_preserves_wall_cpu_and_oom_status(self):
+        for returncode, wall_timeout, stderr, expected in (
+            (-signal.SIGKILL, True, b'', 'timeout_wall'),
+            (-signal.SIGXCPU, False, b'', 'timeout_cpu'),
+            (-signal.SIGKILL, False, b'  File "candidate", line 1\nMemoryError\n', 'oom'),
+        ):
+            with self.subTest(expected=expected):
+                prefix = humanevalplus.CANDIDATE_PAYLOAD
+
+                def launch(command, **kwargs):
+                    import re
+                    source = Path(command[command.index('/work/candidate.py') - 1]).read_text()
+                    started = re.search(r'BENCH_STARTED_[0-9a-f]+', source)[0].encode()
+                    kwargs['stderr'].write(stderr)
+                    kwargs['stderr'].flush()
+                    return SimpleNamespace(
+                        stdout=io.BytesIO(started + b'\nREADY\n' + prefix + b'A' * (2**20 + 1)),
+                        wait=lambda **kwargs: returncode, returncode=returncode, pid=999,
+                    )
+
+                def read(pipe, capture, deadline):
+                    capture.extend(pipe.read())
+                    if wall_timeout:
+                        raise subprocess.TimeoutExpired('fixture', 0)
+
+                with (patch.object(sandbox.shutil, 'which', return_value='bwrap'),
+                      patch.object(sandbox.subprocess, 'Popen', side_effect=launch),
+                      patch.object(sandbox.os, 'killpg'),
+                      patch.object(sandbox, '_read_reference_stdout', side_effect=read)):
+                    result = sandbox.execute('pass', capture_reference=True,
+                                             candidate_chunk_prefix=prefix, reference_ready='READY')
+                self.assertEqual(result['status'], expected, result)
+                self.assertEqual(result['timeout'], wall_timeout)
+                self.assertEqual(result['captured_stdout'], b'')
+
+    def test_chunk_separators_do_not_hide_candidate_diagnostics(self):
+        prefix = humanevalplus.CANDIDATE_PAYLOAD
+        capture = sandbox._CandidateCapture(prefix)
+        capture.extend(b'ready\n\nhello')
+        for _ in range(16001):
+            capture.extend(b'\n' + prefix[:4])
+            capture.extend(prefix[4:] + b'YQ==\n')
+        capture.extend(b'late diagnostic\n')
+        capture.finish()
+        self.assertEqual(capture.diagnostics, b'ready\n\nhello\nlate diagnostic\n')
+        self.assertEqual(capture.chunks, (prefix + b'YQ==\n') * 16001)
+
+
 class ReferenceValueTests(unittest.TestCase):
+    def test_numpy_float_subclass_and_other_scalar_types_keep_numpy_tags(self):
+        class Generic:
+            __module__ = 'numpy'
+
+            def tobytes(self):
+                return b'\x00' * self.dtype.itemsize
+
+        for base, char, kind, dtype_str, size in (
+            (float, 'd', 'f', '<f8', 8), (int, 'i', 'i', '<i4', 4),
+        ):
+            dtype = SimpleNamespace(char=char, kind=kind, str=dtype_str, itemsize=size)
+            scalar = type('Scalar', (base, Generic), {'__module__': 'numpy', 'dtype': dtype})
+            numpy = SimpleNamespace(generic=Generic, dtype=lambda spec: dtype,
+                                    frombuffer=lambda raw, dtype: [scalar(0)])
+            with self.subTest(dtype=dtype_str), patch.dict(sys.modules, numpy=numpy):
+                packed = reference_values.encode(scalar(0))
+                self.assertIn(f'"numpy":["{char}","{dtype_str}"', packed)
+                self.assertIs(type(reference_values.decode(packed)), scalar)
+
     def test_lossless_nested_sequence_types_and_unbounded_ints(self):
         large = -(10 ** 5000)
         value = [None, True, 3, ('tuple', [large, b'bytes']), {(1,): {'float': ['a\x00é']}}]
         self.assertEqual(reference_values.decode(reference_values.encode(value)), value)
+
+    def test_normalizes_subclass_dict_keys_and_keeps_bool_type(self):
+        class Key(str):
+            def __str__(self):
+                raise AssertionError('key override invoked')
+
+        restored = reference_values.decode(reference_values.encode({Key('key'): True}))
+        self.assertIs(type(next(iter(restored))), str)
+        self.assertIs(restored['key'], True)
+
+    def test_numpy_arrays_stay_unsupported_instead_of_becoming_builtin_values(self):
+        array = type('ndarray', (), {'__module__': 'numpy'})
+        numpy = SimpleNamespace(ndarray=array, generic=type('generic', (), {}))
+        with patch.dict(sys.modules, numpy=numpy), self.assertRaises(TypeError):
+            reference_values.encode(array())
 
     def test_exact_float_bits_including_nan_payload_and_signed_zero(self):
         numbers = [0.0, -0.0, 1.2345678901234567, math.ulp(0.0), math.inf, -math.inf]

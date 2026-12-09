@@ -23,6 +23,7 @@ class _CandidateCapture:
         self.diagnostics = bytearray()
         self.pending = bytearray()
         self.noise = False
+        self.separator = False
 
     def _diagnose(self, data):
         remaining = OTHER_STDOUT_LIMIT - len(self.diagnostics)
@@ -40,6 +41,7 @@ class _CandidateCapture:
                 if (not self.pending.startswith(self.prefix[:len(self.pending)])
                         or not _BASE64_BYTES.fullmatch(field, min(offset, len(field)))):
                     self.noise = True
+                    self._flush_separator()
                     self._diagnose(self.pending)
                     self.pending.clear()
                 elif (ended and (len(self.pending) - len(self.prefix)) % 4 == 0
@@ -49,19 +51,36 @@ class _CandidateCapture:
                     self.chunks.extend(self.pending)
                     self.chunks.append(10)
                     self.pending.clear()
+                    self.separator = False
                     continue
                 elif len(self.chunks) + len(self.pending) > REFERENCE_CAPTURE_LIMIT:
                     raise ValueError('candidate chunks exceed capture limit')
             else:
                 self._diagnose(field)
             if ended:
+                self._flush_separator()
                 self._diagnose(self.pending)
                 self.pending.clear()
-                self._diagnose(b'\n')
+                if self.noise:
+                    self._diagnose(b'\n')
+                else:
+                    # An empty line immediately before a chunk is its framing.
+                    self.separator = True
                 self.noise = False
 
+    def _flush_separator(self):
+        if self.separator:
+            self._diagnose(b'\n')
+            self.separator = False
+
     def finish(self):
-        self._diagnose(self.pending)
+        # A killed producer can leave a large, incomplete chunk on the pipe.
+        # Finishing capture must preserve the process outcome.
+        if not self.pending.startswith(self.prefix):
+            remaining = OTHER_STDOUT_LIMIT - len(self.diagnostics)
+            suffix = (b'\n' if self.separator else b'') + self.pending
+            self.diagnostics.extend(suffix[:remaining])
+        self.separator = False
         self.pending.clear()
 
 

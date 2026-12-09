@@ -56,11 +56,6 @@ class WarmCacheTests(unittest.TestCase):
         self.directory.chmod(0o755)
         humanevalplus.prepare_cache(self.directory)
         self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o755)
-        self.directory.chmod(0o775)
-        with self.assertRaisesRegex(PermissionError, 'group/world-writable'):
-            humanevalplus.prepare_cache(self.directory)
-        self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o775)
-
     def test_cold_then_warm_cache_uses_run_selection_and_grading_reuses_payload(self):
         payload = gzip.compress(b'2\n3\n', mtime=0)
         flags = ('--limit', '2', '--seed', '7', '--cache-dir', str(self.directory))
@@ -83,6 +78,7 @@ class WarmCacheTests(unittest.TestCase):
             self.assertEqual(judge.call_count, 2)
         self.assertEqual(generate.call_count, 2)
 
+    @unittest.skipIf(os.geteuid() == 0, 'requires a non-root user')
     def test_unwritable_directory_fails_before_reference_work(self):
         self.directory.mkdir(parents=True, mode=0o500)
         with patch.object(humanevalplus, 'execute') as launcher:

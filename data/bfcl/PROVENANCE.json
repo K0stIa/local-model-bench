@@ -167,10 +167,18 @@
     }
   },
   "license": "Apache-2.0",
-  "protocol": "bfcl-native-tool-calls-ast-v2",
+  "protocol": "bfcl-native-tool-calls-ast-v3",
   "ast_checker": {
     "path": "berkeley-function-call-leaderboard/bfcl_eval/eval_checker/ast_eval/ast_checker.py",
     "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
     "sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+  },
+  "relevance_checker": {
+    "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+    "source_sha256": {
+      "eval_checker/eval_runner.py": "b1033684908819ccb312d4d0e2c563359d69247412f00206013b2292b0e3ce81",
+      "utils.py": "3703b9bb63f83581c60b8e0b82aac74c360c9ca781e99e7d4eb28b0cce2285dd",
+      "model_handler/api_inference/openai_completion.py": "f0bc8734a3173df79e52fa6d757ac6b2585f7582e2f19ac7cddf5170269dd3f7"
+    }
   }
 }

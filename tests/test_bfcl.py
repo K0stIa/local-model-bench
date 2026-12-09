@@ -74,7 +74,8 @@ class BFCLTests(unittest.TestCase):
                                   for path in missing_array_items(function['parameters'])], [])
 
     def test_missing_array_items_is_explicit_task_data_failure(self):
-        for schema in ({'type': 'array'}, {'type': 'array', 'items': {'type': 'tuple'}}):
+        for schema in ({'type': 'array'}, {'type': 'tuple'},
+                       {'type': 'array', 'items': {}}, {'type': 'tuple', 'items': None}):
             with self.subTest(schema=schema):
                 task = fixture_task([{'f': {'x': [[1]]}}], {'x': schema}, ['x'], 'parallel')
                 score = bfcl.grade(task, native_message([('f', {'x': [1]})]))
@@ -82,6 +83,23 @@ class BFCLTests(unittest.TestCase):
                 self.assertEqual(score['status'], 'infra_error')
                 self.assertEqual(score['official_ast_error']['type'], 'task_data_error:missing_array_items')
                 self.assertIn("'x'", score['official_ast_error']['details'][0])
+                self.assertEqual(score['status_reason'], 'missing_array_items')
+
+    def test_unused_and_nested_schemas_do_not_access_items(self):
+        task = fixture_task([{'f': {'x': [[[1]]], 'optional': ['']}}], {
+            'x': {'type': 'array', 'items': {'type': 'tuple'}},
+            'optional': {'type': 'tuple'},
+        }, ['x'], 'multiple')
+        task['source']['question']['function'].extend(
+            fixture_task([], {'x': {'type': 'array'}}, ['x'], name='unused')['source']['question']['function'])
+        score = bfcl.grade(task, native_message([('f', {'x': [[1]]})]))
+        self.assertTrue(score['functional_pass'], score)
+        self.assertNotIn('status_reason', score)
+
+    def test_missing_source_has_distinct_status_reason(self):
+        score = bfcl.grade({'category': 'simple_python'}, native_message([('f', {})]))
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertEqual(score['status_reason'], 'task_data_error')
 
     def test_parallel_unadvertised_name_uses_upstream_outer_error(self):
         for category in ('parallel', 'parallel_multiple'):
@@ -235,6 +253,8 @@ class BFCLTests(unittest.TestCase):
                 self.assertEqual(score['official_ast_pass'], passes, score)
                 if not arguments.strip():
                     self.assertEqual(score['official_ast_note'], 'undecodable_arguments_counted_as_no_call')
+                elif arguments == 'null':
+                    self.assertEqual(score['official_ast_note'], 'non_object_arguments_counted_as_no_call')
                 else:
                     self.assertNotIn('official_ast_note', score)
         for arguments in ('[' * 100000, '{"x": ' + '1' * 5000 + '}'):  # any json.loads exception
@@ -331,7 +351,7 @@ class BFCLFixtureTests(unittest.TestCase):
         for task in bfcl.load():
             self.assertIn('hypothetical', task.get('system', ''))
             self.assertIn('never executed', task.get('system', ''))
-            self.assertEqual(task.get('protocol'), 'bfcl-native-tool-calls-ast-v2')
+            self.assertEqual(task.get('protocol'), 'bfcl-native-tool-calls-ast-v3')
 
     def test_official_ast_accepts_all_100_native_reference_messages(self):
         for task in bfcl.load():
@@ -461,7 +481,7 @@ class BFCLRunTests(unittest.TestCase):
                     bench_main()
                 manifest, result = map(json.loads, output.read_text().splitlines())
                 score = result['score']
-                self.assertEqual(manifest['protocol'], 'bfcl-native-tool-calls-ast-v2')
+                self.assertEqual(manifest['protocol'], 'bfcl-native-tool-calls-ast-v3')
                 self.assertEqual(score['protocol'], manifest['protocol'])
                 self.assertTrue(score['official_ast_pass'])
                 self.assertFalse(score['adapted_pass'])
@@ -562,6 +582,26 @@ class BFCLUpstreamParityTests(unittest.TestCase):
                     if any(call['function']['name'] not in task['name_mapping'] for call in variant):
                         self.assertEqual(actual['official_ast_error']['type'], expected['error_type'])
 
+        task = fixture_task([{'f': {'optional': ['', [1]], 'nested': [[[1]]]}}], {
+            'optional': {'type': 'array'},
+            'nested': {'type': 'array', 'items': {'type': 'tuple'}},
+        }, ['nested'])
+        source = task['source']
+
+        def check_upstream(args):
+            return upstream['ast_checker'](source['question']['function'], [{'f': args}],
+                                           source['ground_truth'], upstream['Language'].PYTHON,
+                                           'simple_python', 'fixture')
+
+        omitted = {'nested': [[1]]}
+        self.assertTrue(check_upstream(omitted)['valid'])
+        self.assertTrue(bfcl.grade(task, native_message([('f', omitted)]))['official_ast_pass'])
+        supplied = dict(omitted, optional=[1])
+        with self.assertRaisesRegex(KeyError, 'items'):
+            check_upstream(supplied)
+        self.assertEqual(bfcl.grade(task, native_message([('f', supplied)]))['status_reason'],
+                         'missing_array_items')
+
 
 class BFCLRegradeTests(unittest.TestCase):
     def run_regrade(self, *files):
@@ -616,15 +656,30 @@ class BFCLRegradeTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('No BFCL results', run.stderr)
 
-    def test_regrade_v2_without_adapted_pass_recomputes_adapted_verdict(self):
+    def test_regrade_reports_both_no_call_notes(self):
+        task = next(t for t in bfcl.load() if t['category'] == 'irrelevance')
+        rows = []
+        for repeat, arguments in enumerate(('bad JSON', 'null')):
+            message = native_message([('f', {})])
+            message['tool_calls'][0]['function']['arguments'] = arguments
+            rows.append({'type': 'result', 'task': task['id'], 'model': 'fixture', 'repeat': repeat,
+                         'response': {'choices': [{'message': message}]},
+                         'score': {'functional_pass': False}})
+        run = self.run_regrade(rows)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(bfcl.UNDECODABLE_NOTE, run.stdout)
+        self.assertIn(bfcl.NON_OBJECT_NOTE, run.stdout)
+
+    def test_regrade_ast_without_adapted_pass_recomputes_adapted_verdict(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
         name, args = reference_calls(task)[0]
         message = native_message([(name, dict(args, location='SAN-FRANCISCO'))])
         row = {'type': 'result', 'task': task['id'], 'model': 'fixture', 'repeat': 0,
                'response': {'choices': [{'message': message}]},
                'score': {'functional_pass': True}}
-        for manifest, score in (({'protocol': bfcl.PROTOCOL}, {}),
-                                ({}, {'protocol': bfcl.PROTOCOL})):
+        protocols = ('bfcl-native-tool-calls-ast-v2', 'bfcl-native-tool-calls-ast-v3')
+        for manifest, score in [(m, s) for version in protocols
+                                for m, s in (({'protocol': version}, {}), ({}, {'protocol': version}))]:
             with self.subTest(manifest=manifest, score=score):
                 run = self.run_regrade([dict(manifest, type='manifest'),
                                         dict(row, score=dict(row['score'], **score))])

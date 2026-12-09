@@ -6,28 +6,40 @@ import struct
 
 def _pack(value):
     kind = type(value)
-    if kind is float:
-        if math.isfinite(value):
-            return value
-        return {'float': struct.pack('>d', value).hex()}
-    if kind is int:
-        return value if -(2**63) <= value < 2**63 else {'int': hex(value)}
-    if kind in (str, bool, type(None)):
-        return value
-    if kind is list:
-        return [_pack(item) for item in value]
-    if kind is tuple:
-        return {'tuple': [_pack(item) for item in value]}
-    if kind is dict:
-        return {'dict': [[_pack(key), _pack(item)] for key, item in value.items()]}
-    if kind is bytes:
-        return {'bytes': value.hex()}
-    if kind.__module__ == 'numpy':
+    if type.__getattribute__(kind, '__module__') != 'builtins' and any(
+        type.__getattribute__(base, '__module__') == 'numpy'
+        for base in type.__getattribute__(kind, '__mro__')
+    ):
         import numpy as np
 
         if isinstance(value, np.generic) and value.dtype.kind in 'biufcMm':
             dtype = value.dtype
             return {'numpy': [dtype.char, dtype.str, value.tobytes().hex()]}
+        raise TypeError('Unsupported NumPy reference value')
+    if issubclass(kind, float):
+        value = float.__float__(value)
+        if math.isfinite(value):
+            return value
+        return {'float': struct.pack('>d', value).hex()}
+    if kind is bool or value is None:
+        return value
+    if issubclass(kind, int):
+        value = int.__int__(value)
+        return value if -(2**63) <= value < 2**63 else {'int': hex(value)}
+    if issubclass(kind, str):
+        return str.__str__(value)
+    if issubclass(kind, list):
+        return [_pack(item) for item in list.__iter__(value)]
+    if issubclass(kind, tuple):
+        return {'tuple': [_pack(item) for item in tuple.__iter__(value)]}
+    if issubclass(kind, dict):
+        return {'dict': [[_pack(key), _pack(item)] for key, item in dict.items(value)]}
+    if issubclass(kind, bytes):
+        return {'bytes': bytes.hex(value)}
+    for base in (set, frozenset):
+        if issubclass(kind, base):
+            items = [_pack(item) for item in base.__iter__(value)]
+            return {base.__name__: sorted(items, key=json.dumps)}
     raise TypeError(f'Unsupported reference value type: {kind.__name__}')
 
 
@@ -41,6 +53,10 @@ def _unpack_tag(tagged):
         return tuple(value)
     if tag == 'dict':
         return dict(value)
+    if tag == 'set':
+        return set(value)
+    if tag == 'frozenset':
+        return frozenset(value)
     if tag == 'bytes':
         return bytes.fromhex(value)
     if tag == 'numpy':

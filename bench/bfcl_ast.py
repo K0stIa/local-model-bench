@@ -27,15 +27,19 @@ def _failure(error_type, detail):
     return {'valid': False, 'error_type': error_type, 'error': [detail]}
 
 
-def missing_array_items(schema, path=()):
-    if isinstance(schema, dict):
-        if schema.get('type') in ('array', 'list', 'tuple') and 'items' not in schema:
-            yield path
-        for key, value in schema.items():
-            yield from missing_array_items(value, (*path, key))
-    elif isinstance(schema, list):
-        for index, value in enumerate(schema):
-            yield from missing_array_items(value, (*path, index))
+class MissingArrayItems(ValueError):
+    pass
+
+
+def missing_array_items(schema):
+    for param, property_schema in schema['properties'].items():
+        if property_schema['type'] in ('array', 'tuple') and not _has_array_item_type(property_schema):
+            yield ('properties', param)
+
+
+def _has_array_item_type(property_schema):
+    items = property_schema.get('items')
+    return isinstance(items, dict) and 'type' in items
 
 
 def ast_checker(func_descriptions, calls, possible_answers, category):
@@ -201,7 +205,12 @@ def simple_function_checker(description, call, possible_answer):
         property_schema = properties[param]
         schema_type = property_schema['type']
         expected_type = PYTHON_TYPE_MAPPING[schema_type]
-        nested_type = PYTHON_TYPE_MAPPING[property_schema['items']['type']] if schema_type in ('array', 'tuple') else None
+        nested_type = None
+        if schema_type in ('array', 'tuple'):
+            if not _has_array_item_type(property_schema):
+                path = ('properties', param, 'items', 'type')
+                raise MissingArrayItems(f"Function {name!r} has no array item type at {path!r}.")
+            nested_type = PYTHON_TYPE_MAPPING[property_schema['items']['type']]
         if schema_type == 'tuple' and type(value) is tuple:
             value = list(value)
         if schema_type == 'float' and type(value) is int:

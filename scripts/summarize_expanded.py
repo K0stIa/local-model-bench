@@ -147,7 +147,7 @@ def audit(root):
         # Adapted and official-AST BFCL verdicts are not comparable side by side.
         raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
-            'protocol': (BFCL_AST_LABEL if protocols == {bfcl.PROTOCOL} else ADAPTED_LABEL),
+            'protocol': (BFCL_AST_LABEL if protocols and protocols <= bfcl.AST_PROTOCOLS else ADAPTED_LABEL),
             'raw_traces_published': False, 'models': models}
 
 ADAPTED_LABEL = 'adapted public/synthetic; not official leaderboard scores'
