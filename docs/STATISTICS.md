@@ -224,7 +224,7 @@ inspection stop for an unrun model: every planned attempt scores FAIL
 (pass@1 = 0), and other models can receive real arrows over the unrun model.
 When `--family-size` is omitted, the command notes the implicit size on stderr.
 Run files use basenames with numbered suffixes to distinguish duplicates.
-Path-like model names drop any leading Windows drive prefix and root, use the last
+Path-like model names drop any leading Windows drive prefix or UNC share root, use the last
 nonempty component split on `/` or `\`, and fall back to the run-file label for
 an empty component, `.` or `..`. Numbered suffixes distinguish different originals
 while preserving plain names, regardless of input order. A name with a literal

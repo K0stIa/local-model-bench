@@ -751,7 +751,13 @@ class ReportMatrixTest(unittest.TestCase):
             self.assertNotIn(part, serialized)
             self.assertNotIn(part, model_table)
 
-    def assert_published_model_names(self, names, expected):
+    def test_unc_share_roots_publish_only_run_labels(self):
+        names = ('\\\\privateSrv\\uncRootShare\\', r'\\privateSrv\uncRootShare',
+                 '//privateSrv/uncRootShare/', r'\\privateSrv/uncRootShare')
+        self.assert_published_model_names(names, [None] * len(names),
+                                          forbidden=('privateSrv', 'uncRootShare'))
+
+    def assert_published_model_names(self, names, expected, *, forbidden=()):
         with TemporaryDirectory() as directory:
             paths = write_runs(directory, make_runs(*({42: [True]} for _ in names)))
             for path, name in zip(paths, names, strict=True):
@@ -762,10 +768,14 @@ class ReportMatrixTest(unittest.TestCase):
                         for name, path in zip(expected, paths, strict=True)]
         with self.subTest(format='JSON'):
             self.assertEqual([model['model'] for model in data['models']], expected)
+            for part in forbidden:
+                self.assertNotIn(part, json.dumps(data))
         with self.subTest(format='Markdown'):
             text = markdown_report(data)
             for i, name in enumerate(expected, 1):
                 self.assertIn(f'| M{i} | {name} |', text)
+            for part in forbidden:
+                self.assertNotIn(part, text)
 
     def test_trailing_separator_model_name_collision(self):
         self.assert_published_model_names(['a/foo/', 'b/foo'], ['foo', 'foo (2)'])
