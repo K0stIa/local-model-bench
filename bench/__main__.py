@@ -7,12 +7,15 @@ import pathlib
 import platform
 import sys
 import time
+from urllib.error import HTTPError, URLError
 
 from .client import DEFAULT_SAMPLING_SEED, build_body, complete, count_tokens, ensure_idle, generation_settings, validate_endpoint
 from .core import select_tasks
 from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
 from .metadata import git_state, source_digest
 from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .reporting import WILSON_NOTE, format_rate_interval, pass_at_1_intervals
+from .stats import summarize_seeds
 from .status import Status, status_metrics
 from .suites import grade, load_suite
 
@@ -22,9 +25,6 @@ SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
 def _report(path, output_format='json'):
-    from .reporting import WILSON_NOTE, format_rate_interval, pass_at_1_intervals
-    from .stats import summarize_seeds
-
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     scores = [row for row in rows if row.get('type') == 'result']
     efficiency = suite_efficiency(scores)
@@ -74,6 +74,13 @@ def _report(path, output_format='json'):
         print(json.dumps(payload, indent=2))
 
 
+def _is_timeout(exc):
+    return isinstance(exc, TimeoutError) or (
+        isinstance(exc, URLError) and not isinstance(exc, HTTPError)
+        and isinstance(exc.reason, TimeoutError)
+    )
+
+
 def _compare(args):
     from dataclasses import asdict
     from .stats import comparability_warnings, compare_runs, read_run
@@ -90,8 +97,18 @@ def _compare(args):
 
     if args.json:
         bases = {'majority': 'task_majority_over_seeds_and_repeats', 'seed': 'task_majority_over_repeats'}
+        runs_by_path = {str(run.path): run for run in runs}
+
+        def budget_failures(path, seed):
+            run = runs_by_path[path]
+            if seed is None:
+                return run.time_budget_failures
+            return run.budget_failures_by_seed.get(seed, 0)
+
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
-                               unevaluable=row.unevaluable, test_basis=bases.get(row.analysis))
+                               unevaluable=row.unevaluable, test_basis=bases.get(row.analysis),
+                               time_budget_failures={'a': budget_failures(row.file_a, row.sampling_seed),
+                                                     'b': budget_failures(row.file_b, row.sampling_seed)})
                           for row in comparisons], indent=2))
         return
 
@@ -358,9 +375,12 @@ def _run(args):
                     'loaded_before': prior,
                     'request': body,
                 }
+                remaining = max(1, args.budget - (tick - started))
+                request_timeout = min(args.timeout, remaining)
+                request_pending = True
                 try:
-                    remaining = max(1, args.budget - (tick - started))
-                    result = complete(endpoint, body, min(args.timeout, remaining))
+                    result = complete(endpoint, body, request_timeout)
+                    request_pending = False
                     # One request today. Further turns of the same task append here
                     # before task_account so wall time and tokens stay sums.
                     account = task_account([turn_account(result, time.monotonic() - tick)])
@@ -384,10 +404,24 @@ def _run(args):
                             endpoint, args.timeout, body['messages'], choice.get('message'),
                         )
                 except Exception as exc:
+                    interrupted = None
+                    if request_pending and request_timeout < args.timeout and _is_timeout(exc):
+                        elapsed = time.monotonic() - started
+                        if elapsed >= args.budget:
+                            interrupted = {
+                                'task': task['id'], 'sampling_seed': sampling_seed,
+                                'repeat': repeat, 'elapsed_s': elapsed,
+                                'request_timeout_s': request_timeout,
+                            }
                     _record_failure(record, tick)
                     record['error'] = str(exc)
                     record['score'] = dict(functional_pass=False, strict_pass=False,
                                            status=Status.INFRA_ERROR)
+                    if interrupted is not None:
+                        record['score']['budget_interrupted'] = True
+                        emit(record)
+                        emit({'type': 'stop', 'reason': 'time_budget', 'interrupted': interrupted})
+                        return
                 emit(record)
                 progress = {
                     'task': record.get('task'),

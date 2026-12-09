@@ -31,7 +31,9 @@ class HistoricalReplayTests(unittest.TestCase):
 
     def test_replay_compares_all_stored_answers_and_reports_each_difference(self):
         first = self.write_trace('first.jsonl', [
-            {'type': 'manifest', 'suite': 'humanevalplus'},
+            {'type': 'manifest', 'suite': 'humanevalplus',
+             'dataset_sha256': {'humanevalplus': regrade_humanevalplus.SHA256},
+             'protocol': 'humanevalplus-full-inputs-chat-v1'},
             attempt('HumanEval/163', {
                 'functional_pass': False, 'strict_pass': False, 'input_cases': 2,
                 'execution': {'returncode': 137, 'wall_s': 60.04, 'timeout': False},
@@ -41,6 +43,9 @@ class HistoricalReplayTests(unittest.TestCase):
             }, 'stored second answer'),
         ])
         second = self.write_trace('second.jsonl', [
+            {'type': 'manifest', 'suite': 'humanevalplus',
+             'dataset_sha256': {'humanevalplus': regrade_humanevalplus.SHA256},
+             'protocol': 'humanevalplus-full-inputs-chat-differential-v2'},
             attempt('HumanEval/163', {
                 'status': 'truncated', 'functional_pass': False, 'strict_pass': False,
             }, 'stored third answer', finish_reason='length', repeat=1),
@@ -80,6 +85,20 @@ class HistoricalReplayTests(unittest.TestCase):
         self.assertEqual(error['type'], 'infra_error')
         self.assertEqual(error['new']['execution']['status_reason'], 'reference_failed')
         self.assertEqual(summary['new_infra_errors'], 1)
+
+    def test_replay_exit_codes_for_zero_comparisons_invalid_trace_and_usage(self):
+        empty = self.write_trace('empty.jsonl', [])
+        invalid = self.write_trace('invalid.jsonl', [{'type': 'manifest', 'suite': 'humaneval'}])
+        with (patch.object(regrade_humanevalplus, 'grade') as grade,
+              contextlib.redirect_stdout(io.StringIO()) as output,
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(regrade_humanevalplus.main([str(empty)]), 1)
+            self.assertEqual(json.loads(output.getvalue())['compared'], 0)
+            for args, code in (([str(invalid)], 1), ([], 2)):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as error:
+                    regrade_humanevalplus.main(args)
+                self.assertEqual(error.exception.code, code)
+        grade.assert_not_called()
 
     def test_replay_rejects_a_different_suite_or_dataset(self):
         for manifest in ({'suite': 'humaneval'}, {'dataset_sha256': {'humanevalplus': 'different'}}):

@@ -230,22 +230,42 @@ repeat index means 0. Supply one final result per attempt after applying the
 recorded retry policy. The command rejects duplicate result keys.
 
 The command scores `score.status` and legacy fields using the primary scoring
-rules above. It counts a planned attempt with a missing result and no recorded
-cause as FAIL. It excludes attempts left unrun after a recorded infrastructure
-or run-budget stop: the model did not fail those tasks, the harness stopped
-before it could try them. This is a rule of `compare`, added in WOR-297, and
-not part of the WOR-289 scoring list above: a model that exhausts a shared,
-order-dependent time budget is not scored as failing the tasks it never saw.
-Confirm it before relying on a budget-stopped run. Because a task must be retained on every seed, a budget stop during a later seed also removes those tasks from the claim seed's row; `dropped` on that row shows it and rows with more than 5% dropped are marked `underpowered / incomplete`. A run that spends the whole `--budget` therefore
-shows a large `dropped` count and the `underpowered / incomplete` flag instead
-of silently counting the unrun tasks as failures. The manifest supplies planned keys through `attempts` or,
+rules above. A planned attempt with no result counts as FAIL after a
+`time_budget` stop or when there is no recognized stop reason. The budget
+bounds total run wall time: it covers per-attempt idle checks, model requests,
+and host-side grading. HumanEval+ can use three sandbox runs of up to 90 s
+wall time each; the first model on a cold cache pays for reference generation
+(measured at up to about 10 s per task). To avoid that order dependence, use
+[the reference verifier to pre-warm the cache](PUBLIC_BENCHMARKS.md#humaneval-reference-cache).
+
+A `time_budget` stop is recorded when the budget is exhausted between attempts
+or when a request times out at or after the deadline and the remaining budget
+reduced its effective timeout below `--timeout`. The interrupted request keeps
+its `infra_error` result row with `score.budget_interrupted: true`. The following
+stop includes `interrupted` with `task`, `sampling_seed`, `repeat`, `elapsed_s`,
+and `request_timeout_s`. Compare scores marked results as FAIL; `bench report`
+counts them as attempted infrastructure errors, and the expanded publication
+audit rejects traces with incomplete coverage or transport errors. Other request
+timeouts stop for inspection, including when `--timeout` was the binding limit
+and socket operations ran past the deadline. Plain `infra_error` results remain
+excluded in compare. If both stop reasons occur in a trace,
+`error_requires_inspection` takes precedence for unrun attempts, which are excluded.
+
+A later budget stop leaves matched tasks in the claim seed's retained set.
+The command warns on stderr and includes `time_budget_failures` for `a` and
+`b` (zero if none) on each JSON row. Seed rows count only their sampling seed;
+majority and mean summaries show run-wide counts. Counts include marked results
+and attempts left unrun by the budget stop, even when their keys cannot be paired.
+The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
 planned keys can use sampling seeds observed in the results when the manifest
 has none.
 
 For each pair, the command retains tasks with a matched attempt on every
-shared seed. An exclusion on either side of a matched attempt drops the task
-from all of that pair's analyses. Repeats without a matched key are omitted.
+shared seed. A recorded infrastructure failure in either file drops the task
+from all of that pair's analyses, even when its seed or repeat has no matching
+key. An unrun attempt excluded after a recorded stop drops the task only when
+its key is matched. Other attempts without a matched key are omitted.
 The dropped count uses the union of task IDs in the two files, including
 planned tasks. More than 5% dropped triggers `underpowered / incomplete`.
 With no retained tasks the pair is unevaluable, `Δ` is unavailable, and `p=1`

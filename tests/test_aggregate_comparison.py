@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -50,6 +52,38 @@ class SamplingAggregateTests(unittest.TestCase):
         self.assertEqual((summary['humaneval']['attempted'], summary['humaneval']['functional']), (1, 0))
         with self.assertRaises(ValueError):
             summarize([*rows, {**rows[0], 'sampling_seed': 42}])
+
+    def test_direct_script_exports_synthetic_comparison(self):
+        manifest = {
+            'type': 'manifest', 'seed': 42, 'profile': {'temperature': 0},
+            'source_sha256': 'synthetic', 'timeout': 120,
+        }
+        suites = {
+            'custom': [('code_', 9), ('agent_', 10)],
+            'humaneval': [('HumanEval/', 10)],
+        }
+        script = pathlib.Path(__file__).resolve().parents[1] / 'bench' / 'aggregate_comparison.py'
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            output = root / 'aggregate.json'
+            for model in ('qwen35', 'devstral', 'glm', 'laguna', 'twil'):
+                model_dir = root / f'{model}-english'
+                model_dir.mkdir()
+                for suite, groups in suites.items():
+                    rows = [manifest] + [
+                        {'type': 'result', 'task': f'{prefix}{i}'}
+                        for prefix, count in groups for i in range(count)
+                    ]
+                    (model_dir / f'{suite}.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+            completed = subprocess.run(
+                [sys.executable, '-I', '-B', str(script), '--input-root', str(root),
+                 '--output', str(output)],
+                cwd=root, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(output.read_text())
+        self.assertEqual(len(result['models']), 5)
+        self.assertEqual(result['models']['qwen35-english']['metrics']['humaneval']['attempted'], 10)
 
     def test_matched_comparison_validates_and_exports_effective_sampling_seed(self):
         manifest = {
