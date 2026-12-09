@@ -84,7 +84,9 @@ def disagreement_report(paths):
             error = checked['official_ast_error']
             if checked['status'] == Status.INFRA_ERROR:
                 raise ValueError(f"{location}: {error['details'][0]}")
-            finish = record.get('finish_reason', choice.get('finish_reason'))
+            finish = record.get('finish_reason')
+            if finish is None:
+                finish = choice.get('finish_reason')
             if finish == 'length' or score.get('truncated') or score.get('status') == Status.TRUNCATED:
                 outcomes['truncated'] += 1
                 continue
@@ -94,7 +96,8 @@ def disagreement_report(paths):
                 outcomes['checker_exception'] += 1
                 continue
 
-            if bfcl.AST_PROTOCOLS.intersection((protocol, score.get('protocol'))):
+            is_ast = bool(bfcl.AST_PROTOCOLS.intersection((protocol, score.get('protocol'))))
+            if is_ast:
                 fallback = checked['adapted_pass']
             else:
                 fallback = score.get('functional_pass')
@@ -103,6 +106,9 @@ def disagreement_report(paths):
                 raise ValueError(f'{location}: missing recorded adapted verdict')
             official = checked['official_ast_pass']
             outcomes[adapted, official] += 1
+            recorded_official = score.get('official_ast_pass')
+            if is_ast and type(recorded_official) is bool and recorded_official != official:
+                outcomes['official_ast_drift'] += 1
             if adapted != official:
                 note = checked.get('official_ast_note')
                 reason = (error['details'][0] if error
@@ -117,13 +123,14 @@ def disagreement_report(paths):
     lines = [
         '## BFCL grader comparison', '',
         _table_row('Model', 'Compared', 'Both pass', 'Both fail', 'Adapted only', 'Official AST only',
-                   'Truncated', 'No usable response', 'Duplicates', 'Checker exceptions'),
-        _table_row('---', *['---:'] * 9),
+                   'Truncated', 'No usable response', 'Duplicates', 'Checker exceptions', 'Official AST drift'),
+        _table_row('---', *['---:'] * 10),
     ]
     for model, outcomes in sorted(counts.items()):
         verdicts = [outcomes[key] for key in ((True, True), (False, False), (True, False), (False, True))]
         lines.append(_table_row(model, sum(verdicts), *verdicts, outcomes['truncated'],
-                                outcomes['unusable'], outcomes['duplicate'], outcomes['checker_exception']))
+                                outcomes['unusable'], outcomes['duplicate'], outcomes['checker_exception'],
+                                outcomes['official_ast_drift']))
     lines.extend(['', '### Disagreements', ''])
     if disagreements:
         lines.extend(['| Model | Task | Repeat | Adapted | Official AST | Reason |',

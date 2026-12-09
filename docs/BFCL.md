@@ -80,9 +80,15 @@ size checks, and projection or decode errors count as no call. The expanded
 summary keeps AST v3, historical AST v2, and exact-alternatives v1 results
 separate; `scripts/summarize_expanded.py` requires one BFCL protocol per summary. A non-null
 legacy `function_call` fails both checks. If the legacy adapted grader raises,
-`adapted_pass` is `false` and `adapted_error` names the exception. The runner still marks length-limited
-attempts `truncated` and clears `functional_pass` and `strict_pass`. The two
-raw verdicts retain the checks of the received message.
+`adapted_pass` is `false` and `adapted_error` names the exception. An
+unsupported type in the AST checker's Python schema produces `status: "unknown"`
+with a `checker_exception` diagnostic. It clears the AST, functional, and
+strict passes and preserves the independent adapted verdict. On a normal
+length-limited attempt the runner records `status: "truncated"` and
+`truncated: true`, and sets `functional_pass` and `strict_pass` to `false`.
+The raw verdicts still describe the received message: even an AST pass can
+appear on a truncated row. A grader infrastructure error keeps its status and
+stops the run.
 
 The entire shipped dataset and the harness's seed-42 selection of 100 cases
 both cover 175 function descriptions with `items.type` on every top-level `array`
@@ -115,7 +121,10 @@ without a sampling seed uses its manifest's `profile.seed` (42 when absent); the
 manifest `seed` only selects tasks. Only the
 fresh grade decides whether an attempt is a checker exception, so a recorded
 exception does not block re-grading after a port fix. Truncated attempts are
-counted as truncated only.
+counted as truncated only. A missing or null top-level `finish_reason` falls
+back to the first choice's finish reason. `Official AST drift` counts compared
+v2 rows whose recorded boolean `official_ast_pass` differs from the fresh AST
+verdict. It is independent of the adapted-versus-fresh-AST disagreement counts.
 
 `scripts/summarize_expanded.py` refuses to combine BFCL results graded under
 different protocols, within one model or across models.

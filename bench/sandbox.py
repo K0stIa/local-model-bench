@@ -162,13 +162,16 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
                         raise
                     if candidate_capture is not None:
                         candidate_capture.finish()
-                proc.wait(timeout=max(0, start + timeout - time.monotonic()) if capture_reference else timeout)
+                    # The capture helper raises on timeout; only EOF gets reaping grace.
+                    proc.wait(timeout=max(1.0, start + timeout - time.monotonic()))
+                else:
+                    proc.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
                 timed_out = isinstance(exc, subprocess.TimeoutExpired)
                 if not timed_out:
                     if not capture_reference:
                         raise
-                    capture_error = str(exc)
+                    capture_error = exc
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -202,8 +205,10 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
             result['reference_ready'] = ready
         if capture_reference:
             result['captured_stdout'] = captured
-        if capture_error is not None:
-            result.update(status=capture_failure[0], status_reason=capture_failure[1], stderr=capture_error)
+        if isinstance(capture_error, OSError):
+            result.update(status=Status.INFRA_ERROR, status_reason='capture_failed', stderr=str(capture_error))
+        elif capture_error is not None:
+            result.update(status=capture_failure[0], status_reason=capture_failure[1], stderr=str(capture_error))
         elif not has_started:
             result.update(status=Status.INFRA_ERROR, status_reason='sandbox_not_started')
         elif result.get('reference_ready') is False:

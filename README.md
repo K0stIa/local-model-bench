@@ -98,7 +98,7 @@ Each attempt records server `usage` and, when llama.cpp sends it, `timings`. Pro
 }
 ```
 
-Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/reasoning, and HumanEval10 approximately 2-10 minutes. These are not guarantees. `--budget` and `--timeout` stop the client; after a timeout, verify the server stopped generation. The runner stops on the first transport error and never switches models automatically. The idle check is not an exclusive lock: use a dedicated benchmark server and coordinate GPU use.
+Planning estimates: 19 custom tasks may take 3-15 minutes depending on model/reasoning, and HumanEval10 approximately 2-10 minutes. These are not guarantees. `--budget` and `--timeout` stop the client; after a timeout, verify the server stopped generation. A `time_budget` stop means the run exhausted its wall-time budget. If a request times out at or after the deadline, the stop includes `interrupted` with `task`, `sampling_seed`, `repeat`, `elapsed_s`, and `request_timeout_s` instead of a result row. `bench compare` scores planned attempts missing after this stop as FAIL, including the interrupted attempt. Other transport errors stop the run for inspection. The runner never switches models automatically. The idle check is not an exclusive lock: use a dedicated benchmark server and coordinate GPU use.
 
 ## Fair comparisons
 

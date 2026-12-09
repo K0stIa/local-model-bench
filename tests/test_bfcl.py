@@ -283,7 +283,13 @@ class BFCLTests(unittest.TestCase):
         weird['name_mapping'] = {'f': 'f'}
         score = bfcl.grade(weird, native_message([('f', {'x': 1})]))
         self.assertEqual(score['status'], 'unknown')
+        self.assertFalse(score['official_ast_pass'])
+        self.assertFalse(score['functional_pass'])
+        self.assertFalse(score['strict_pass'])
+        self.assertTrue(score['adapted_pass'])
         self.assertEqual(score['official_ast_error']['type'], 'checker_exception')
+        self.assertIn('KeyError', score['official_ast_error']['details'][0])
+        self.assertIn('weird', score['official_ast_error']['details'][0])
 
     def test_irrelevance_follows_upstream_decode_rule(self):
         # Upstream decodes native tool-call arguments with json.loads; when that raises,
@@ -489,6 +495,34 @@ class BFCLRunTests(unittest.TestCase):
                 self.assertEqual(score['strict_pass'], expected)
                 self.assertEqual(score['status'], 'pass' if expected else 'truncated')
 
+    def test_mock_bench_report_counts_bfcl_checker_exception_as_unknown(self):
+        task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
+        task['source']['question']['function'][0]['parameters']['properties']['area']['type'] = 'weird'
+        response = {'choices': [{'message': reference_message(task), 'finish_reason': 'stop'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'results.jsonl'
+            args = ['bench', 'run', '--endpoint', 'http://127.0.0.1/v1', '--model', 'fixture',
+                    '--suite', 'bfcl', '--task', task['id'], '--profile', 'profiles/native-default.json',
+                    '--output', str(output)]
+            with (patch.object(sys, 'argv', args), patch('bench.bfcl.load', return_value=[task]),
+                  patch('bench.__main__.ensure_idle', return_value=None),
+                  patch('bench.__main__.complete', return_value=response),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                bench_main()
+            _, result = map(json.loads, output.read_text().splitlines())
+            self.assertEqual(result['score']['status'], 'unknown')
+            self.assertEqual(result['score']['official_ast_error']['type'], 'checker_exception')
+            self.assertNotIn('error', result)
+            with (patch.object(sys, 'argv', ['bench', 'report', str(output)]),
+                  contextlib.redirect_stdout(io.StringIO()) as stdout):
+                bench_main()
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report['attempted'], 1)
+        self.assertEqual(report['unknown'], 1)
+        self.assertEqual(report['infra_error'], 0)
+        self.assertEqual(report['functional'], 0)
+        self.assertEqual(report['pass_at_1_denominator_with_exclusions'], 1)
+
 
 class BFCLUpstreamParityTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('BFCL_UPSTREAM_CHECKER'), 'requires the pinned upstream checker file')
@@ -641,6 +675,38 @@ class BFCLRegradeTests(unittest.TestCase):
         self.assertIn('| old-model | bfcl_simple_python_110 | 0 | fail | pass |', run.stdout)
         self.assertIn('| dual-model | bfcl_simple_python_110 | 0 | pass | fail |', run.stdout)
         self.assertIn('Incorrect type', run.stdout)
+
+    def test_regrade_null_finish_reason_falls_back_to_choice(self):
+        task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
+        row = {'type': 'result', 'task': task['id'], 'model': 'fixture',
+               'score': {'functional_pass': True}, 'response': {'choices': [
+                   {'message': reference_message(task), 'finish_reason': 'length'},
+               ]}}
+        run = self.run_regrade([dict(row, repeat=0, finish_reason=None), dict(row, repeat=1),
+                                dict(row, repeat=2, finish_reason='stop')])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('| fixture | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |', run.stdout)
+
+    def test_regrade_counts_v2_and_v3_recorded_official_ast_drift_separately(self):
+        task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
+        row = {'type': 'result', 'task': task['id'], 'model': 'fixture',
+               'response': {'choices': [{'message': reference_message(task)}]}}
+
+        def result(repeat, **score):
+            return dict(row, repeat=repeat, score={'adapted_pass': True, **score})
+
+        run = self.run_regrade(
+            [result(0, official_ast_pass=False),
+             result(1, protocol='bfcl-native-tool-calls-ast-v2', official_ast_pass=False)],
+            [{'type': 'manifest', 'protocol': bfcl.PROTOCOL},
+             result(2, official_ast_pass=False), result(2, official_ast_pass=False),
+             result(3, official_ast_pass=True), result(4), result(5, official_ast_pass=0),
+             result(6, official_ast_pass=False, truncated=True)],
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('| Checker exceptions | Official AST drift |', run.stdout)
+        self.assertIn('| fixture | 6 | 6 | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 2 |', run.stdout)
+        self.assertIn('No disagreements in the supplied traces.', run.stdout)
 
     def test_regrade_skips_runner_errors_and_empty_choices(self):
         row = {'type': 'result', 'task': 'bfcl_simple_python_110', 'model': 'fixture'}

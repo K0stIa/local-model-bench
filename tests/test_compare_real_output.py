@@ -67,9 +67,10 @@ class CompareRealRunTests(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_single_seed_overnight_style_runs(self):
-        a = self.run_bench('A', lambda task, seed: True)
-        b = self.run_bench('B', lambda task, seed: False)
+        a = self.run_bench('A', lambda task, seed: True, '--seed', '42')
+        b = self.run_bench('B', lambda task, seed: False, '--seed', '42')
         row, = self.compare(a, b)
+        self.assertEqual(row['sampling_seed'], 42)
         self.assertEqual((row['b'], row['c'], row['retained'], row['dropped']), (6, 0, 6, 0))
         self.assertEqual((row['p'], row['delta_pp'], row['verdict']), (0.03125, 100, 'significant'))
 

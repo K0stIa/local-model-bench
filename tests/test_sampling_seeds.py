@@ -69,6 +69,59 @@ class SamplingSeedTests(unittest.TestCase):
             self.run_benchmark(*args, **kwargs)
         return [json.loads(line) for line in output.read_text().splitlines()]
 
+    def run_request_failure(self, error, elapsed):
+        def complete(endpoint, body, timeout):
+            self.assertEqual(timeout, 8)
+            clock.monotonic.return_value = elapsed
+            raise error
+
+        with (
+            patch('bench.__main__.time') as clock,
+            patch('bench.__main__.complete', side_effect=complete),
+            patch('bench.__main__.ensure_idle', return_value=None),
+            patch('bench.__main__._preflight', return_value={}),
+        ):
+            clock.monotonic.side_effect = itertools.chain(
+                [0, 0, 2], iter(lambda: clock.monotonic.return_value, None),
+            )
+            clock.monotonic.return_value = 2
+            self.run_benchmark('--budget', '10', limit=2)
+        return [json.loads(line) for line in self.output.read_text().splitlines()]
+
+    def test_mid_request_budget_expiry_scores_interrupted_and_unrun_attempts_fail(self):
+        from bench.stats import read_run
+
+        manifest, stop = self.run_request_failure(urllib.error.URLError(TimeoutError()), 10)
+        self.assertEqual(stop, {'type': 'stop', 'reason': 'time_budget', 'interrupted': {
+            'task': manifest['task_ids'][0], 'sampling_seed': 42, 'repeat': 0,
+            'elapsed_s': 10, 'request_timeout_s': 8,
+        }})
+        run = read_run(self.output)
+        self.assertEqual(run.time_budget_failures, 2)
+        self.assertEqual(run.attempts, {(task, 42, 0): False for task in manifest['task_ids']})
+        peer = self.directory / 'peer.jsonl'
+        peer.write_text('\n'.join(map(json.dumps, [manifest, *[
+            {'type': 'result', 'task': task, 'sampling_seed': 42, 'repeat': 0,
+             'score': {'functional_pass': True, 'status': 'pass'}}
+            for task in manifest['task_ids']
+        ]])))
+        seed_row = next(row for row in json.loads(self.invoke(
+            'compare', '--json', str(self.output), str(peer),
+        )) if row['analysis'] == 'seed')
+        self.assertEqual(seed_row['time_budget_failures'], {'a': 2, 'b': 0})
+        self.assertEqual(seed_row['c'], 2)
+
+    def test_request_timeout_with_budget_remaining_stops_for_inspection(self):
+        _, result, stop = self.run_request_failure(TimeoutError('request timeout'), 9)
+        self.assertEqual(result['score']['status'], 'infra_error')
+        self.assertEqual(result['error'], 'request timeout')
+        self.assertEqual(stop, {'type': 'stop', 'reason': 'error_requires_inspection'})
+
+    def test_non_timeout_at_budget_deadline_stops_for_inspection(self):
+        _, result, stop = self.run_request_failure(urllib.error.URLError(ConnectionError()), 10)
+        self.assertEqual(result['score']['status'], 'infra_error')
+        self.assertEqual(stop, {'type': 'stop', 'reason': 'error_requires_inspection'})
+
     def test_20_cases_send_three_sampling_seeds_with_unique_attempt_keys(self):
         rows = self.fixture_run(
             '--selection-seed', '19', '--sampling-seeds', '1,2,3', '--repeat', '2', profile=SAMPLED,

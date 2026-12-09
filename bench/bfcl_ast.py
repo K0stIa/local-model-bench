@@ -2,9 +2,13 @@
 # Upstream: https://github.com/ShishirPatil/gorilla
 # Revision: 6ea57973c7a6097fd7c5915698c54c17c5b1b6c8
 # Path: berkeley-function-call-leaderboard/bfcl_eval/eval_checker/ast_eval/ast_checker.py
-# SHA256: 2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538
-# modified: Python-only checker for decoded native calls with original names.
-# Added no-call irrelevance, malformed dictionary item handling, and concise diagnostics.
+# Upstream file SHA256: 2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538
+# Source pin recorded in data/bfcl/PROVENANCE.json.
+# Adapted Python-only port for decoded single-turn calls with original names.
+# Omits Java/JavaScript conversion and model-specific name handling. Adds a
+# no-call irrelevance branch and a guard for malformed dictionary items, and
+# rewrites diagnostics, limiting failures to one error entry. Lookup of a
+# missing function description raises StopIteration instead of returning None.
 # See data/bfcl/LICENSE for the upstream Apache-2.0 license.
 """Score decoded single-turn Python calls using BFCL's AST rules."""
 
