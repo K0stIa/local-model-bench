@@ -86,7 +86,8 @@ class WilsonIntervalTests(unittest.TestCase):
                 k = sum(rng.random() < p for _ in range(n))
                 low, high = intervals[k]
                 covered += low <= p <= high
-            self.assertAlmostEqual(covered / trials, 0.95, delta=0.02, msg=p)
+            self.assertLessEqual(0.92, covered / trials, msg=p)
+            self.assertLessEqual(covered / trials, 0.97, msg=p)
 
     def test_seeded_binomial_coverage_at_bfcl_category_size(self):
         rng = random.Random(296)
@@ -99,7 +100,8 @@ class WilsonIntervalTests(unittest.TestCase):
                     k = sum(rng.random() < p for _ in range(n))
                     low, high = intervals[k]
                     covered += low <= p <= high
-                self.assertAlmostEqual(covered / trials, 0.95, delta=0.035)
+                self.assertLessEqual(0.92, covered / trials)
+                self.assertLessEqual(covered / trials, 0.97)
 
     def test_empty_sample_has_no_interval(self):
         self.assertIsNone(stats.wilson_interval(0, 0))

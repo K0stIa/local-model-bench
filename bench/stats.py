@@ -1,6 +1,6 @@
 """Proportion intervals and exact paired comparisons of benchmark JSONL runs."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import combinations, product
 import json
@@ -92,6 +92,8 @@ class Run:
     unrecorded: int = 0  # planned attempts with no result and no recorded stop (scored FAIL)
     unrun_exclusions: frozenset[Attempt] = frozenset()
     time_budget_failures: int = 0
+    budget_failures_by_seed: dict[int, int] = field(default_factory=dict)
+    unknown_stop_reasons: tuple[str, ...] = ()
 
     @property
     def seeds(self) -> set[int]:
@@ -162,7 +164,8 @@ def read_run(path: Path) -> Run:
     missing_outcome: Outcome = False
     budget_stopped = False
     unrecorded = 0
-    time_budget_failures = 0
+    budget_failures_by_seed: dict[int, int] = {}
+    unknown_stop_reasons: set[str] = set()
     unrun_exclusions = set()
     with path.open(encoding='utf-8') as handle:
         for number, line in enumerate(handle, 1):
@@ -187,6 +190,8 @@ def read_run(path: Path) -> Run:
                         missing_outcome = None
                     elif reason == 'time_budget':
                         budget_stopped = True
+                    else:
+                        unknown_stop_reasons.add(repr(reason))
                     continue
                 if row.get('type') != 'result':
                     continue
@@ -230,7 +235,8 @@ def read_run(path: Path) -> Run:
                 if missing_outcome is None:
                     unrun_exclusions.add(key)
                 elif budget_stopped:
-                    time_budget_failures += 1
+                    seed = key[1]
+                    budget_failures_by_seed[seed] = budget_failures_by_seed.get(seed, 0) + 1
                 else:
                     unrecorded += 1
             attempts.setdefault(key, missing_outcome)
@@ -242,7 +248,10 @@ def read_run(path: Path) -> Run:
     return Run(path, suite, attempts, planned_tasks=frozenset(manifest.get('task_ids') or ()),
                protocol=manifest.get('protocol'), unrecorded=unrecorded,
                first_seed=(_manifest_seeds(manifest, ())[:1] or [None])[0],
-               unrun_exclusions=frozenset(unrun_exclusions), time_budget_failures=time_budget_failures)
+               unrun_exclusions=frozenset(unrun_exclusions),
+               time_budget_failures=sum(budget_failures_by_seed.values()),
+               budget_failures_by_seed=budget_failures_by_seed,
+               unknown_stop_reasons=tuple(sorted(unknown_stop_reasons)))
 
 
 def pair_tasks(a: Run, b: Run) -> dict[int, PairedTasks]:
@@ -355,7 +364,11 @@ def comparability_warnings(runs: list[Run]) -> list[str]:
         warnings.append('manifests list different first sampling seeds; the default claim seed is '
                         f'{default_primary_seed(runs)} (pass --primary-seed to choose)')
     for run in runs:
-        if run.unrecorded:
+        if run.unrecorded and run.unknown_stop_reasons:
+            reasons = ', '.join(run.unknown_stop_reasons)
+            warnings.append(f'{run.path}: unrecognized stop reason(s) {reasons}; '
+                            f'{run.unrecorded} unrun attempts scored FAIL')
+        elif run.unrecorded:
             warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '
                             'recorded stop (a crashed run?); scored FAIL')
         if run.time_budget_failures:

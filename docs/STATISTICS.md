@@ -177,13 +177,25 @@ recorded retry policy. The command rejects duplicate result keys.
 The command scores `score.status` and legacy fields using the primary scoring
 rules above. A planned attempt with no result counts as FAIL after a
 `time_budget` stop or when there is no recognized stop reason. The budget
-measures the model's own time cost: attempts it did not reach within the
-budget count toward its score. A later budget stop leaves matched tasks in
-the claim seed's retained set. The command warns on stderr and includes
-`time_budget_failures` on each JSON comparison row, with run-wide counts
-for `a` and `b` (zero if none). These counts include missing attempts even
-when their keys cannot be paired. An `error_requires_inspection` stop still
-excludes unrun attempts because the stop is an infrastructure failure.
+bounds total run wall time: it covers per-attempt idle checks, model requests,
+and host-side grading. HumanEval+ can use three sandbox runs of up to 90 s
+wall time each; the first model on a cold cache pays for reference generation
+(measured at up to about 10 s per task). To avoid that order dependence, use
+[the reference verifier to pre-warm the cache](PUBLIC_BENCHMARKS.md#humaneval-reference-cache).
+
+A `time_budget` stop is recorded when the budget is exhausted between attempts
+or a request times out at or after the budget deadline. In the latter case the
+stop includes `interrupted` with `task`, `sampling_seed`, `repeat`, `elapsed_s`,
+and `request_timeout_s`; the interrupted attempt has no result row. A request
+timeout while budget remains still stops for inspection. If both stop reasons
+occur in one trace, `error_requires_inspection` takes precedence for unrun
+attempts, which are excluded.
+
+A later budget stop leaves matched tasks in the claim seed's retained set.
+The command warns on stderr and includes `time_budget_failures` for `a` and
+`b` (zero if none) on each JSON row. Seed rows count only their sampling seed;
+majority and mean summaries show run-wide counts. Counts include missing
+attempts even when their keys cannot be paired.
 The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
 planned keys can use sampling seeds observed in the results when the manifest

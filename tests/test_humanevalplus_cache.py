@@ -262,6 +262,75 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertEqual(score['reference_payload_sha256'], hashlib.sha256(expected).hexdigest())
         self.assertEqual(list(self.cache.glob('*.ref')), [])
 
+    def test_cache_hit_needs_no_writable_lock_but_cache_miss_does(self):
+        answer = {'content': 'def solve(x): return x + 1'}
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute:
+            self.assertTrue(humanevalplus.grade(task(), answer)['functional_pass'])
+            original_open = Path.open
+
+            def read_only(path, mode='r', *args, **kwargs):
+                if path.suffix == '.lock' and mode == 'a':
+                    raise PermissionError('fixture read-only cache')
+                return original_open(path, mode, *args, **kwargs)
+
+            with patch.object(Path, 'open', read_only):
+                hit = humanevalplus.grade(task(), answer)
+                miss = humanevalplus.grade({**task(), 'id': 'HumanEval/other-fixture'}, answer)
+        self.assertTrue(hit['functional_pass'])
+        self.assertEqual(miss['status'], 'infra_error')
+        self.assertEqual(miss['execution']['status_reason'], 'reference_not_ready')
+        self.assertEqual(len(reference_calls(execute)), 1)
+
+    def test_cache_write_failure_regenerates_reference_on_next_grade(self):
+        answer = {'content': 'def solve(x): return x + 1'}
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute:
+            with patch.object(humanevalplus, '_write_cache', side_effect=OSError('disk full')):
+                first = humanevalplus.grade(task(), answer)
+            second = humanevalplus.grade(task(), answer)
+            third = humanevalplus.grade(task(), answer)
+        self.assertEqual(len(reference_calls(execute)), 2)
+        for score in (first, second, third):
+            self.assertTrue(score['functional_pass'])
+            self.assertEqual(score['reference_payload_sha256'], first['reference_payload_sha256'])
+
+    def test_differential_candidate_cpu_timeout_preserves_prior_mismatch(self):
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            for value, status in ((2, 'timeout_cpu'), (9, 'wrong_answer')):
+                with self.subTest(value=value):
+                    answer = {'content': f'def solve(x):\n    if x == 2: spend(1000)\n    return {value}'}
+                    score = humanevalplus.grade(task(), answer)
+                    self.assertEqual(score['status'], status)
+                    self.assertFalse(score['functional_pass'])
+                    if value == 9:
+                        self.assertEqual(score['execution']['status_reason'], 'wrong_before_failure')
+
+    def test_differential_length_finish_overrides_passing_grade_in_jsonl(self):
+        import json
+        from bench.__main__ import main
+
+        output = self.cache / 'length.jsonl'
+        response = {'choices': [{'finish_reason': 'length',
+                                 'message': {'content': 'def solve(x): return x + 1'}}]}
+        argv = ['bench', 'run', '--suite', 'humanevalplus', '--model', 'fixture',
+                '--endpoint', 'http://127.0.0.1/v1', '--profile', 'profiles/native-default.json',
+                '--output', str(output)]
+        with (patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()),
+              patch('bench.__main__.load_suite', return_value=[{**task(), 'kind': 'humanevalplus',
+                                                               'messages': []}]),
+              patch('bench.__main__._preflight', return_value={}),
+              patch('bench.__main__.ensure_idle', return_value=None),
+              patch('bench.__main__.complete', return_value=response),
+              patch.object(humanevalplus, 'execute', side_effect=run_fixture) as execute):
+            main()
+        _, result = map(json.loads, output.read_text().splitlines())
+        self.assertEqual(execute.call_count, 3)
+        score = result['score']
+        self.assertTrue(score['execution']['passed'])
+        self.assertEqual(score['status'], 'truncated')
+        self.assertTrue(score['truncated'])
+        self.assertFalse(score['functional_pass'])
+        self.assertFalse(score['strict_pass'])
+
     def test_judge_accepts_large_bool_int_encodings_that_compare_equal(self):
         fixture = task('    return [1] * 10000\n')
         with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
@@ -580,7 +649,7 @@ class ReferenceCaptureTests(unittest.TestCase):
                 popen.return_value.wait.assert_called_once_with()
                 popen.return_value.stdout.close.assert_called_once_with()
 
-    def test_capture_eof_gets_positive_wait_even_at_deadline(self):
+    def test_capture_eof_gets_one_second_reaping_allowance_past_deadline(self):
         started = 'BENCH_STARTED_fixture'
         completed = 'BENCH_COMPLETE_fixture'
 
@@ -590,19 +659,28 @@ class ReferenceCaptureTests(unittest.TestCase):
         with (patch.object(sandbox.shutil, 'which', return_value='bwrap'),
               patch.object(sandbox.subprocess, 'Popen') as popen,
               patch.object(sandbox.secrets, 'token_hex', return_value='fixture'),
-              patch.object(sandbox.time, 'monotonic', side_effect=(0, 8, 8)),
+              patch.object(sandbox.time, 'monotonic', side_effect=(0, 11, 11)),
               patch.object(sandbox, '_read_reference_stdout', side_effect=read_eof)):
             proc = popen.return_value
             proc.returncode = 0
 
-            def wait(*, timeout):
-                if timeout <= 0:
-                    raise subprocess.TimeoutExpired('fixture', timeout)
-
-            proc.wait.side_effect = wait
-            result = sandbox.execute('pass', capture_reference=True)
+            result = sandbox.execute('pass', capture_reference=True, timeout=10)
         self.assertTrue(result['passed'])
-        self.assertGreater(proc.wait.call_args.kwargs['timeout'], 0)
+        self.assertGreaterEqual(proc.wait.call_args.kwargs['timeout'], 1.0)
+
+    def test_capture_without_eof_at_deadline_times_out_without_reaping_allowance(self):
+        read_fd, write_fd = os.pipe()
+        with (os.fdopen(read_fd, 'rb') as pipe, os.fdopen(write_fd, 'wb'),
+              patch.object(sandbox.shutil, 'which', return_value='bwrap'),
+              patch.object(sandbox.subprocess, 'Popen') as popen,
+              patch.object(sandbox.os, 'killpg'),
+              patch.object(sandbox.time, 'monotonic', side_effect=(0, 10, 10))):
+            proc = popen.return_value
+            proc.returncode = -9
+            proc.stdout = pipe
+            result = sandbox.execute('pass', capture_reference=True, timeout=10)
+        self.assertTrue(result['timeout'])
+        proc.wait.assert_called_once_with()
 
     def test_reference_capture_enforces_its_limit(self):
         read_fd, write_fd = os.pipe()

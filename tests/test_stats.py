@@ -259,7 +259,9 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual(row['time_budget_failures']['b'], 8 if reason == 'time_budget' else 0)
                 self.assertEqual('8 planned attempts have no result after time_budget; scored FAIL'
                                  in proc.stderr, reason == 'time_budget')
-                self.assertEqual('no recorded stop' in proc.stderr, reason == 'unknown_reason')
+                self.assertNotIn('no recorded stop', proc.stderr)
+                self.assertEqual("unrecognized stop reason(s) 'unknown_reason'; 8 unrun attempts scored FAIL"
+                                 in proc.stderr, reason == 'unknown_reason')
 
     def test_time_budget_stop_preserves_tasks_with_unmatched_unrun_attempts(self):
         manifest = {'type': 'manifest', 'task_ids': ['x', 'y'], 'sampling_seeds': [42, 7]}
@@ -302,6 +304,7 @@ class CompareTests(unittest.TestCase):
         row, = (row for row in rows if row['sampling_seed'] == 42)
         self.assertEqual((row['sampling_seed'], row['b'], row['c'], row['retained'], row['dropped']),
                          (42, 1, 0, 1, 0))
+        self.assertEqual(row['role'], 'claim')
 
     def test_infrastructure_on_unmatched_seed_or_repeat_drops_task_in_either_file(self):
         a = self.write_run('A', [result(task, 'pass') for task in ('x', 'y', 'z')]
@@ -446,10 +449,23 @@ class CompareTests(unittest.TestCase):
         for row in rows.values():
             self.assertEqual((row['retained'], row['dropped']), (20, 0))
             self.assertFalse(row['incomplete'])
-            self.assertEqual(row['time_budget_failures'], {'a': 10, 'b': 0})
+            self.assertEqual(row['time_budget_failures'],
+                             {'a': 0 if row['sampling_seed'] == 42 else 10, 'b': 0})
         warning = '10 planned attempts have no result after time_budget; scored FAIL'
         self.assertIn(warning, proc.stderr)
         self.assertNotIn('no recorded stop', proc.stderr)
+
+    def test_infrastructure_stop_overrides_budget_stop_in_both_orders(self):
+        manifest = {'type': 'manifest', 'suite': 's', 'task_ids': ['x', 'y']}
+        peer = self.write_run('peer', [manifest, result('x', 'pass'), result('y', 'pass')])
+        for reasons in (('time_budget', 'error_requires_inspection'),
+                        ('error_requires_inspection', 'time_budget')):
+            with self.subTest(reasons=reasons):
+                stops = [{'type': 'stop', 'reason': reason} for reason in reasons]
+                stopped = self.write_run('stopped', [manifest, result('x', 'pass'), *stops])
+                row, = self.load_comparison(stopped, peer)
+                self.assertEqual((row['retained'], row['dropped']), (1, 1))
+                self.assertEqual(row['time_budget_failures'], {'a': 0, 'b': 0})
 
     def test_unevaluable_pairs_are_flagged_in_json_and_crashed_runs_warn(self):
         manifest = {'type': 'manifest', 'task_ids': ['x', 'y', 'z'], 'suite': 's', 'repeat': 1,

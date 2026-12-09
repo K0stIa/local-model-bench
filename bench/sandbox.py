@@ -80,7 +80,10 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
             try:
                 if capture_reference:
                     _read_reference_stdout(proc.stdout, captured, start + timeout)
-                proc.wait(timeout=max(0.001, start + timeout - time.monotonic()) if capture_reference else timeout)
+                    # The capture helper raises on timeout; only EOF gets reaping grace.
+                    proc.wait(timeout=max(1.0, start + timeout - time.monotonic()))
+                else:
+                    proc.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
                 timed_out = isinstance(exc, subprocess.TimeoutExpired)
                 if not timed_out:

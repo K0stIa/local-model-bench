@@ -53,7 +53,7 @@ The loader verifies that digest before using it. No network is needed at run tim
   JSON structural equality with numeric integer/float equivalence and a
   one-to-one bipartite match for parallel calls.
 
-**For non-truncated responses, the official AST verdict drives `functional_pass`** under protocol
+**The official AST verdict drives `functional_pass`** under protocol
 `bfcl-native-tool-calls-ast-v2`. The score stores both raw verdicts as
 `official_ast_pass` and `adapted_pass`, and `official_ast_error` gives the
 failure type and details. `strict_pass` also requires an assistant-role message
