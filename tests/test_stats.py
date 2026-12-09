@@ -257,7 +257,7 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual((row['retained'], row['dropped'], row['b']), expected)
                 self.assertTrue(row['incomplete'])
                 self.assertEqual(row['time_budget_failures']['b'], 8 if reason == 'time_budget' else 0)
-                self.assertEqual('8 planned attempts have no result after time_budget; scored FAIL'
+                self.assertEqual('8 attempts interrupted or left unrun by time_budget; scored FAIL'
                                  in proc.stderr, reason == 'time_budget')
                 self.assertNotIn('no recorded stop', proc.stderr)
                 self.assertEqual("unrecognized stop reason(s) 'unknown_reason'; 8 unrun attempts scored FAIL"
@@ -451,7 +451,7 @@ class CompareTests(unittest.TestCase):
             self.assertFalse(row['incomplete'])
             self.assertEqual(row['time_budget_failures'],
                              {'a': 0 if row['sampling_seed'] == 42 else 10, 'b': 0})
-        warning = '10 planned attempts have no result after time_budget; scored FAIL'
+        warning = '10 attempts interrupted or left unrun by time_budget; scored FAIL'
         self.assertIn(warning, proc.stderr)
         self.assertNotIn('no recorded stop', proc.stderr)
 

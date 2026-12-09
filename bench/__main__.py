@@ -404,19 +404,24 @@ def _run(args):
                             endpoint, args.timeout, body['messages'], choice.get('message'),
                         )
                 except Exception as exc:
-                    if request_pending and _is_timeout(exc):
+                    interrupted = None
+                    if request_pending and request_timeout < args.timeout and _is_timeout(exc):
                         elapsed = time.monotonic() - started
                         if elapsed >= args.budget:
-                            emit({'type': 'stop', 'reason': 'time_budget', 'interrupted': {
+                            interrupted = {
                                 'task': task['id'], 'sampling_seed': sampling_seed,
                                 'repeat': repeat, 'elapsed_s': elapsed,
                                 'request_timeout_s': request_timeout,
-                            }})
-                            return
+                            }
                     _record_failure(record, tick)
                     record['error'] = str(exc)
                     record['score'] = dict(functional_pass=False, strict_pass=False,
                                            status=Status.INFRA_ERROR)
+                    if interrupted is not None:
+                        record['score']['budget_interrupted'] = True
+                        emit(record)
+                        emit({'type': 'stop', 'reason': 'time_budget', 'interrupted': interrupted})
+                        return
                 emit(record)
                 progress = {
                     'task': record.get('task'),

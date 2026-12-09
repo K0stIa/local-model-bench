@@ -335,7 +335,10 @@ def read_run(path: Path) -> Run:
                     raise ValueError(f'duplicate attempt {key!r}')
 
                 score = row.get('score', {})
-                if 'status' in score:
+                if score.get('budget_interrupted') is True:
+                    attempts[key] = False
+                    budget_failures_by_seed[seed] = budget_failures_by_seed.get(seed, 0) + 1
+                elif 'status' in score:
                     attempts[key] = _status_outcome(score['status'], 'result row')
                 else:
                     # A legacy runner error is an infrastructure failure; "error": null is not.
@@ -497,8 +500,8 @@ def comparability_warnings(runs: list[Run]) -> list[str]:
             warnings.append(f'{run.path}: {run.unrecorded} planned attempts have no result and no '
                             'recorded stop (a crashed run?); scored FAIL')
         if run.time_budget_failures:
-            warnings.append(f'{run.path}: {run.time_budget_failures} planned attempts have no result '
-                            'after time_budget; scored FAIL')
+            warnings.append(f'{run.path}: {run.time_budget_failures} attempts interrupted or left unrun '
+                            'by time_budget; scored FAIL')
         if run.suite is None:
             warnings.append(f'{run.path}: no manifest suite, so the suites cannot be checked')
     for a, b in combinations(runs, 2):

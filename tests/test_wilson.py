@@ -86,7 +86,7 @@ class WilsonIntervalTests(unittest.TestCase):
                 k = sum(rng.random() < p for _ in range(n))
                 low, high = intervals[k]
                 covered += low <= p <= high
-            self.assertLessEqual(0.92, covered / trials, msg=p)
+            self.assertLessEqual(0.93, covered / trials, msg=p)
             self.assertLessEqual(covered / trials, 0.97, msg=p)
 
     def test_seeded_binomial_coverage_at_bfcl_category_size(self):
