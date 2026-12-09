@@ -18,6 +18,8 @@ supply paired evidence for new superiority claims.
 
 ## Audit a run before publication
 
+For the paired claims, run `python3 -m scripts.audit_independent --matrix A.jsonl B.jsonl --report-json matrix.json` with the raw files in the same order used to generate the report. Pass the same `--primary-seed` if the report used an override. The audit writes recomputed JSON to stdout and reports every discrepancy in the audited fields on stderr (exit 1), or `no discrepancies` (exit 0). MDE is outside this audit.
+
 **Any discrepancy blocks publication.** Resolve every aggregate, coverage,
 or manual verdict discrepancy before publishing.
 

@@ -1,13 +1,12 @@
 """Build a publication matrix without changing the legacy report or compare output."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 from itertools import combinations
 import json
 from math import comb
 from pathlib import Path
-
-from scripts.mde import minimum_detectable_effect
 
 from .reporting import format_rate_interval, wilson_95_bounds
 from .stats import (comparability_warnings, compare_runs, seed_interval_condition,
@@ -27,8 +26,19 @@ SCENARIOS = (0.1, 0.2, 0.3)
 
 
 @cache
+def _load_mde():
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'mde.py'
+    if not path.is_file():
+        raise ValueError('report-matrix requires scripts/mde.py in the repository')
+    spec = spec_from_file_location('_bench_report_matrix_mde', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@cache
 def _mde_pp(n, discordance):
-    effect = minimum_detectable_effect(n, discordance) if n else None
+    effect = _load_mde().minimum_detectable_effect(n, discordance) if n else None
     return None if effect is None else 100 * effect
 
 
@@ -51,19 +61,17 @@ def model_summary(run):
     n = len(tasks)
     passes = sum(2 * sum(values) > len(values) for values in tasks.values())
     method = '95% Wilson'
-    if any(len(values) > 1 for values in tasks.values()):
-        method += ' over tasks (task outcome = strict majority of repeats)'
+    if any(repeat > 0 for _, _, repeat in run.attempts):
+        method += ', majority-vote task pass rate (not pass@1; bench report pools attempts)'
     return dict(pass_at_1=passes / n if n else None, n=n,
                 ci=wilson_95_bounds(passes, n), method=method)
 
 
-def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit', file_labels=None):
-    """Combine run summaries and comparison rows into JSON-ready report data."""
-    if file_labels is None:
-        file_labels = [str(run.path) for run in runs]
-    models = [dict(summary, id=f'M{i}', file=label, time_budget_failures=run.time_budget_failures,
+def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit'):
+    """Combine display-labeled runs and comparison rows into JSON-ready report data."""
+    models = [dict(summary, id=f'M{i}', file=str(run.path), time_budget_failures=run.time_budget_failures,
                    unrecorded=run.unrecorded)
-              for i, (run, summary, label) in enumerate(zip(runs, summaries, file_labels, strict=True), 1)]
+              for i, (run, summary) in enumerate(zip(runs, summaries, strict=True), 1)]
     lookup = {str(run.path): (model['id'], run) for model, run in zip(models, runs)}
     claim, sensitivity, ranking = [], [], []
     for comparison in comparisons:
@@ -80,12 +88,17 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit',
         if comparison.role == 'claim':
             interval = seed_interval_condition(run_a, run_b, comparison.sampling_seed)
             row['seed_interval'] = interval
-            if status == 'significant' and interval['status'] == 'overlap':
-                status = 'not established'
             if status == 'significant':
-                winner, loser = (a, b) if comparison.delta_pp > 0 else (b, a)
-                ranking.append(dict(winner=winner, loser=loser, incomplete=comparison.incomplete,
-                                    dropped=comparison.dropped))
+                direction = 'a' if comparison.delta_pp > 0 else 'b'
+                if interval['status'] == 'overlap':
+                    status = 'not established'
+                elif interval['status'] == 'separated' and interval['higher'] != direction:
+                    row['seed_interval_direction_conflict'] = True
+                    status = 'not established'
+                else:
+                    winner, loser = (a, b) if direction == 'a' else (b, a)
+                    ranking.append(dict(winner=winner, loser=loser, incomplete=comparison.incomplete,
+                                        dropped=comparison.dropped))
             n = comparison.retained
             fraction = (comparison.b + comparison.c) / n if n else None
             mde = _mde_pp(n, fraction) if n else None
@@ -118,7 +131,8 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit',
         else:
             entry['label'] = 'no evaluable comparison'
     ties = {frozenset((a, b)) for a, entry in standing.items() for b in entry['not_established_vs']
-            if entry['beats'] == standing[b]['beats'] and entry['loses_to'] == standing[b]['loses_to']}
+            if set(entry['beats']) == set(standing[b]['beats'])
+            and set(entry['loses_to']) == set(standing[b]['loses_to'])}
     groups = []
     remaining = set(standing)
     while remaining:
@@ -177,6 +191,8 @@ def markdown_report(data):
         for row in rows:
             verdict = {'not established': NOT_ESTABLISHED,
                        'descriptive': 'point estimate only; not tested'}.get(row['verdict'], row['verdict'])
+            if row.get('seed_interval_direction_conflict'):
+                verdict += '; seed intervals point the other way'
             if row['incomplete']:
                 verdict += '; underpowered / incomplete'
             fields = [row[key] for key in ('model_a', 'model_b', 'analysis', 'sampling_seed', 'retained',
@@ -224,8 +240,7 @@ def markdown_report(data):
 
 def load_matrix(paths, primary_seed=None, *, family_size=None):
     """Read local JSONL inputs and build one suite's matrix."""
-    file_labels = list(map(str, paths))
-    paths = list(map(Path, file_labels))
+    paths = list(map(Path, paths))
     pair_count = comb(len(paths), 2)
     if family_size is not None and family_size != pair_count:
         raise ValueError(f'--family-size {family_size} does not match the unordered pair count '
@@ -233,21 +248,33 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
                          'supply all files in the planned family')
     if len({path.resolve() for path in paths}) != len(paths):
         raise ValueError('provide one distinct result file per model')
-    runs = [read_run(path) for path in paths]
+    labels = []
+    used = set()
+    basenames = {path.name for path in paths}
+    for path in paths:
+        label = path.name
+        suffix = 2
+        if label in used:
+            while (label := f'{path.name} ({suffix})') in used or label in basenames:
+                suffix += 1
+        used.add(label)
+        labels.append(Path(label))
+    runs = [replace(read_run(path), path=label) for path, label in zip(paths, labels)]
     comparisons = compare_runs(runs, primary_seed, allow_unpaired=True)
     claim_seed = next(row.sampling_seed for row in comparisons if row.role == 'claim')
-    sensitivity_runs = [read_run(path, exclude_ambiguous=True) for path in paths]
+    sensitivity_runs = [replace(read_run(path, exclude_ambiguous=True), path=label)
+                        for path, label in zip(paths, labels)]
     for row in compare_runs(sensitivity_runs, claim_seed, allow_unpaired=True):
         if row.role == 'claim':
             row.role = 'sensitivity'
             row.analysis = 'ambiguous outcomes excluded'
             comparisons.append(row)
     summaries = []
-    for run in runs:
-        with run.path.open(encoding='utf-8') as stream:
-            rows = [json.loads(line) for line in stream if line.strip()]
+    for path, run in zip(paths, runs):
         summary = model_summary(run)
-        summary['model'] = next((row['model'] for row in rows if row.get('model')), run.path.name)
+        with path.open(encoding='utf-8') as stream:
+            rows = (json.loads(line) for line in stream if line.strip())
+            summary['model'] = next((row['model'] for row in rows if 'model' in row), None) or run.path.name
         summaries.append(summary)
     source = 'implicit' if family_size is None else 'explicit'
-    return build_matrix(runs, comparisons, summaries, family_size_source=source, file_labels=file_labels)
+    return build_matrix(runs, comparisons, summaries, family_size_source=source)

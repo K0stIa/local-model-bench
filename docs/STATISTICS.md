@@ -210,19 +210,24 @@ without retained tasks. Secondary seeds, pooled analyses, and a primary-seed
 retest excluding ambiguous outcomes are sensitivity rows only. Use
 `--primary-seed` to select the predesignated seed; the default matches
 `bench compare`. Use `--family-size N` to check the planned unordered pair
-count (mismatch exits with status 2). When omitted, the command notes the
-implicit size on stderr. Markdown and JSON record the size and its source
+count (mismatch exits with status 2). This sanity check uses only the number
+of supplied files. It does not enforce model membership or detect a model
+missing from both the plan and the supplied files. When omitted, the command
+notes the implicit size on stderr. Run files are displayed by basename, with
+numbered suffixes to distinguish duplicates. Markdown and JSON record the size and its source
 (`family_size` and `family_size_source` in JSON). JSON identifies pair members
 as `model_a` and `model_b`; `b` and `c` are discordant counts.
 
 An arrow identifies a pair with Holm-adjusted McNemar p < 0.05 and separated
-seed t intervals when applicable. Endpoints that touch overlap. With fewer
+seed t intervals that agree with the claim-seed direction when applicable.
+Endpoints that touch overlap. A direction conflict is shown as a not-established
+verdict with `seed_interval_direction_conflict` in JSON. With fewer
 than three retained shared seeds or zero observed seed variance, the arrow
 depends on McNemar alone. Matched repeats use the same strict majority vote
-as `bench compare`. The pass@1 table uses one strict majority outcome per
-retained task for a single seed; multiple seeds use the descriptive bootstrap
-estimator above. With single-seed repeats this differs from `bench report`,
-which pools attempts. Both matrix estimators use the comparison attempt rules:
+as `bench compare`. For a single seed with repeats, the Pass@1 column shows
+a majority-vote task pass rate: one strict majority outcome per retained task.
+This can differ from `bench report`'s pooled pass@1 across attempts. Multiple
+seeds use the descriptive bootstrap estimator above. Both matrix estimators use the comparison attempt rules:
 infra errors are excluded, and time-budget and unrecorded failures are counted
 and shown under the table.
 
@@ -236,6 +241,8 @@ calculation is a sample-size diagnostic; it does not change the verdict.
 When tasks are retained but the target power is unattainable, the MDE is
 `unreachable` (`mde_unreachable` in JSON). Below-MDE and unreachable-MDE
 notes are shown only for pairs whose difference was not established.
+
+Independently recompute the claim matrix with `python3 -m scripts.audit_independent --matrix A.jsonl B.jsonl`. Add `--report-json matrix.json` to check claim counts, p-values, gaps, Pass@1 and confidence intervals, seed-interval status and direction, verdicts, arrows, standing relations, and ties. Input order determines the model IDs; use the original order and the same `--primary-seed` override, if any. Otherwise the auditor selects the common first manifest seed, then 42 if present, then the smallest observed or planned seed. With more than 31 retained shared seeds it reports `not recomputed` for the interval and makes no arrow for the pair. It does not audit MDE or sensitivity analyses.
 
 ## Compare result files
 

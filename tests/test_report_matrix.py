@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from bench.report_matrix import _number, build_matrix, load_matrix, markdown_report, model_summary
-from bench.stats import Run, _student_t_975, compare_runs, seed_interval_condition
-from scripts.audit_independent import audit_matrix
+from bench.stats import Run, _student_t_975, compare_runs, read_run, seed_interval_condition
+from scripts.audit_independent import audit_matrix, matrix_attempts, matrix_discrepancies
 from scripts.mde import minimum_detectable_effect
 
 
@@ -117,7 +117,10 @@ class ReportMatrixTest(unittest.TestCase):
             text = markdown_report(data)
         self.assertNotRegex(text, r'(?i)\b(better|higher|best|outperforms?|beats|wins|superior|'
                                   r'leads|leading|top|worse|lower|equals?|equivalent|no difference|'
-                                  r'identical|tie breaker)\b')
+                                  r'identical|tie breaker|stronger|ahead|dominat\w*)\b|>=|\u227b|'
+                                  r'\u043a\u0440\u0430\u0449|\u043d\u0430\u0439\u043a\u0440\u0430\u0449|'
+                                  r'\u0432\u0438\u0449|\u043b\u0456\u0434\u0435\u0440|'
+                                  r'\u0441\u0438\u043b\u044c\u043d\u0456\u0448|\u043f\u0435\u0440\u0435\u0432\u0430\u0436')
         ranking = text.split('## Ranking\n', 1)[1].split('\n## ', 1)[0]
         expected = []
         for row in data['pairs']:
@@ -150,11 +153,28 @@ class ReportMatrixTest(unittest.TestCase):
         self.assertRegex(text, r'(?s)benchmark sample.*## Pass@1.*## Pairwise significance matrix.*'
                                r'## Ranking.*## Sample-size limitations')
 
+    def test_tie_groups_ignore_relative_order_of_wins_and_losses(self):
+        runs = make_runs(*({42: [True] * passes + [False] * (64 - passes)}
+                           for passes in (24, 0, 64, 24, 64, 0)))
+        rows = compare_runs(runs, allow_unpaired=True)
+        rows.sort(key=lambda row: (row.file_a, row.file_b), reverse=True)
+        for first, second in [(('1.jsonl', '3.jsonl'), ('3.jsonl', '5.jsonl')),
+                              (('2.jsonl', '3.jsonl'), ('3.jsonl', '4.jsonl'))]:
+            i, j = [next(i for i, row in enumerate(rows) if (row.file_a, row.file_b) == pair)
+                    for pair in (first, second)]
+            if i > j:
+                rows[i], rows[j] = rows[j], rows[i]
+        data = build_matrix(runs, rows, [model_summary(run) for run in runs])
+        a, b = (data['standing'][i] for i in (0, 3))
+        for key in ('beats', 'loses_to'):
+            self.assertEqual(a[key], b[key][::-1])
+        self.assertIn(['M1', 'M4'], data['tie_groups'])
+
     def test_fixed_random_arrows_require_significant_comparison(self):
         rng = Random(13)
         saw_override = saw_incomplete_arrow = saw_unevaluable = False
-        for trial in range(24):
-            seeds = (42, 43, 44) if trial % 2 else (42,)
+        for trial in range(64):
+            seeds = tuple(range(42, 42 + (1, 3, 5, 6)[trial % 4]))
             runs = make_runs(*({seed: [None if task == model else rng.random() <
                                       (1 - rate if seed == 43 and trial % 4 == 1 else rate)
                                       for task in range(32)] for seed in seeds}
@@ -165,14 +185,59 @@ class ReportMatrixTest(unittest.TestCase):
             arrows = {(arrow['winner'], arrow['loser']) for arrow in data['ranking']}
             for raw, row in zip((r for r in rows if r.role == 'claim'), data['pairs'], strict=True):
                 a, b = row['model_a'], row['model_b']
-                overlap = row['seed_interval']['status'] == 'overlap'
+                interval = row['seed_interval']
+                overlap = interval['status'] == 'overlap'
+                direction = 'a' if raw.delta_pp is not None and raw.delta_pp > 0 else 'b'
+                if interval['status'] == 'separated':
+                    left, right = interval['intervals']
+                    higher = 'a' if left[0] > right[1] else 'b'
+                    self.assertEqual(interval['higher'], higher)
+                    agrees = higher == direction
+                else:
+                    self.assertIsNone(interval['higher'])
+                    agrees = True
                 significant = raw.verdict == 'significant'
-                self.assertEqual((a, b) in arrows or (b, a) in arrows, significant and not overlap)
+                conflict = row.get('seed_interval_direction_conflict', False)
+                self.assertEqual(conflict, significant and not agrees)
+                expected = significant and not overlap and agrees and not conflict
+                arrow = (a, b) if direction == 'a' else (b, a)
+                self.assertEqual(arrow in arrows, expected)
+                self.assertNotIn(arrow[::-1], arrows)
                 saw_override |= significant and overlap
-                saw_incomplete_arrow |= significant and not overlap and row['incomplete']
+                saw_incomplete_arrow |= expected and row['incomplete']
                 saw_unevaluable |= row['unevaluable']
             self.assert_rendering(data)
         self.assertTrue(saw_override and saw_incomplete_arrow and saw_unevaluable)
+
+    def test_outlier_claim_seed_cannot_reverse_separated_intervals(self):
+        left = {42: [True] * 45 + [False] * 55, **{s: [True] * 100 for s in range(43, 47)}}
+        right = {42: [True] * 55 + [False] * 45, **{s: [False] * 100 for s in range(43, 47)}}
+        with TemporaryDirectory(dir='.') as directory:
+            data = self.assert_auditor_agrees(write_runs(directory, make_runs(left, right)))
+        row = data['pairs'][0]
+        self.assertEqual((row['b'], row['c'], row['delta_pp']), (0, 10, -10))
+        self.assertEqual(row['p_holm'], 2 / 2**10)
+        self.assertLess(row['p_holm'], 0.05)
+        interval = row['seed_interval']
+        self.assertEqual(interval['status'], 'separated')
+        self.assertGreater(interval['intervals'][0][0], interval['intervals'][1][1])
+        self.assertEqual(row['verdict'], 'not established')
+        self.assertEqual(interval['higher'], 'a')
+        self.assertTrue(row['seed_interval_direction_conflict'])
+        self.assertFalse(data['ranking'])
+        self.assertIn('seed intervals point the other way', self.assert_rendering(data))
+
+    def test_five_seed_agreement_keeps_arrow_for_second_model(self):
+        weaker = {s: [True] * (s - 42) + [False] * (62 - s) for s in range(42, 47)}
+        stronger = {s: [True] * (62 - s) + [False] * (s - 42) for s in range(42, 47)}
+        data = matrix(make_runs(weaker, stronger))
+        row = data['pairs'][0]
+        self.assertLess(row['p_holm'], 0.05)
+        self.assertEqual(row['seed_interval']['status'], 'separated')
+        self.assertEqual(row['seed_interval']['higher'], 'b')
+        self.assertFalse(row.get('seed_interval_direction_conflict', False))
+        self.assertEqual(row['verdict'], 'significant')
+        self.assertIn('- M2 > M1', self.assert_rendering(data))
 
     def test_seed_interval_touch_zero_fewer_separated_and_overlap(self):
         def scores(*passes):
@@ -190,8 +255,8 @@ class ReportMatrixTest(unittest.TestCase):
             ((20, 19, 18), (1, 2, 3), 'separated', 'significant'),
             ((20, 2, 18), (1, 19, 3), 'overlap', 'not established'),
         ]:
-            with self.subTest(status=status):
-                data = matrix(make_runs(scores(*left), scores(*right)))
+            with self.subTest(status=status), TemporaryDirectory(dir='.') as directory:
+                data = self.assert_auditor_agrees(write_runs(directory, make_runs(scores(*left), scores(*right))))
                 self.assertEqual(data['pairs'][0]['verdict'], verdict)
                 text = self.assert_rendering(data)
                 self.assertIn(status, text)
@@ -269,18 +334,76 @@ class ReportMatrixTest(unittest.TestCase):
 
     def assert_auditor_agrees(self, paths):
         data = load_matrix(paths)
-        independent = audit_matrix(paths, data['primary_seed'])
-        for key in ('models', 'pairs'):
-            for actual, expected in zip(data[key], independent[key], strict=True):
-                for field, value in expected.items():
-                    if isinstance(value, list):
-                        for a, b in zip(actual[field], value, strict=True):
-                            self.assertAlmostEqual(a, b)
-                    elif isinstance(value, float):
-                        self.assertAlmostEqual(actual[field], value)
-                    else:
-                        self.assertEqual(actual[field], value)
+        independent = audit_matrix(paths)
+        self.assertEqual(matrix_discrepancies(data, independent), [])
         return data
+
+    def test_auditor_cli_agrees_by_position_and_lists_all_tampering(self):
+        paths = sorted(FIXTURES.glob('*/full-assist-mini.jsonl'))
+        bench = [sys.executable, '-B', '-m', 'bench']
+        audit = [sys.executable, '-B', 'scripts/audit_independent.py', '--matrix', *paths]
+        with TemporaryDirectory(dir='.') as directory:
+            report = Path(directory) / 'report.json'
+            report.write_bytes(subprocess.check_output(bench + ['report-matrix', *paths, '--format', 'json']))
+            result = subprocess.run(audit + ['--report-json', report], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('no discrepancies', result.stderr)
+            self.assertEqual(json.loads(result.stdout), audit_matrix(paths))
+
+            left = {9: [True] * 12, 42: [False] * 12}
+            right = {9: [False] * 12, 42: [True] * 12}
+            paths = write_runs(directory, make_runs(left, right))
+            data = load_matrix(paths, 42)
+            self.assertEqual(data['ranking'][0]['winner'], 'M2')
+            for model in data['models']:
+                model['file'] = 'display-only.jsonl'
+            report.write_text(json.dumps(data))
+            command = audit[:4] + paths + ['--primary-seed', '42', '--report-json', report]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data['pairs'][0]['p'] = 1
+            arrow = data['ranking'][0]
+            arrow['winner'], arrow['loser'] = arrow['loser'], arrow['winner']
+            report.write_text(json.dumps(data))
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            for field in ('pairs[0].p:', 'ranking[0].winner:', 'ranking[0].loser:'):
+                self.assertIn(field, result.stderr)
+
+    def test_auditor_legacy_seed_resolution_and_inspection_exclusions(self):
+        manifest = dict(type='manifest', suite='assist-mini', sampling_seeds=[9, 42], attempts=[
+            dict(task='fallback', seed=9), dict(task='seen', seed=42), dict(task='unrun', seed=9),
+        ])
+        rows = [manifest, dict(type='result', task='fallback', error=None, score=dict(functional_pass=True)),
+                dict(type='result', task='seen', sampling_seed=None, seed=42, score=dict(functional_pass=True)),
+                dict(type='stop', reason='error_requires_inspection')]
+        with TemporaryDirectory(dir='.') as directory:
+            paths = [Path(directory) / f'{i}.jsonl' for i in range(2)]
+            for path in paths:
+                path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            for path in paths:
+                run = read_run(path)
+                attempts, unrun, first = matrix_attempts(path)
+                self.assertEqual(attempts, {(task, repeat, seed): value
+                                            for (task, seed, repeat), value in run.attempts.items()})
+                self.assertEqual(unrun, {('unrun', 0, 9)})
+                self.assertEqual(first, 9)
+            self.assertEqual(self.assert_auditor_agrees(paths)['primary_seed'], 9)
+            for manifest_seeds, expected in ((dict(profile=dict(seed=7)), 7), ({}, 42)):
+                paths[0].write_text(json.dumps(dict(type='manifest', seed=123, **manifest_seeds))
+                                    + '\n' + json.dumps(rows[1]) + '\n')
+                self.assertEqual(matrix_attempts(paths[0])[0], {('fallback', 0, expected): True})
+
+    def test_auditor_seed_fallbacks_and_interval_cap(self):
+        with TemporaryDirectory(dir='.') as directory:
+            for seed, expected in ((42, 42), (12, 9)):
+                paths = write_runs(directory, make_runs({9: [True]}, {seed: [False]}))
+                self.assertEqual(self.assert_auditor_agrees(paths)['primary_seed'], expected)
+            paths = write_runs(directory, make_runs({s: [True] for s in range(32)},
+                                                    {s: [False] for s in range(32)}))
+            self.assertEqual(audit_matrix(paths)['pairs'][0]['seed_interval']['status'], 'not recomputed')
+            with self.assertRaisesRegex(ValueError, 'not a sampling seed'):
+                audit_matrix(paths, 999)
 
     def test_auditor_on_existing_raw_fixture(self):
         for suite in ('assist-mini', 'bfcl', 'humanevalplus'):
@@ -303,7 +426,8 @@ class ReportMatrixTest(unittest.TestCase):
         repeated, single = data['models']
         self.assertEqual(repeated['pass_at_1'], 0)
         self.assertEqual(single['pass_at_1'], 0.5)
-        self.assertEqual(repeated['method'], '95% Wilson over tasks (task outcome = strict majority of repeats)')
+        self.assertEqual(repeated['method'],
+                         '95% Wilson, majority-vote task pass rate (not pass@1; bench report pools attempts)')
         self.assertEqual(single['method'], '95% Wilson')
         for model in data['models']:
             self.assertIn(f"| {model['method']} |", self.assert_rendering(data))
@@ -416,19 +540,66 @@ class ReportMatrixTest(unittest.TestCase):
                     b'note: Holm family size is 1 (implicit, from the supplied files); '
                     b'use --family-size to check the planned size\n' if not flags else b''))
 
-    def test_cli_from_other_cwd_preserves_and_escapes_same_basename_paths(self):
-        root = Path(__file__).resolve().parents[1]
-        fixture_paths = sorted(FIXTURES.glob('*/full-assist-mini.jsonl'))
+    def test_model_name_scan_stops_at_first_model_key(self):
+        runs = make_runs({42: [True]}, {42: [False]})
         with TemporaryDirectory() as directory:
-            raw_paths = ['./one|side/full.jsonl', 'other>side/full.jsonl']
-            for label, fixture in zip(raw_paths, fixture_paths, strict=True):
-                path = Path(directory) / label
-                path.parent.mkdir()
-                path.write_bytes(fixture.read_bytes())
-            command = [sys.executable, '-B', '-m', 'bench', 'report-matrix', *raw_paths]
+            paths = write_runs(directory, runs)
+            for path in paths:
+                path.write_text('{"model": "first"}\nthis line must not be parsed\n')
+            by_path = dict(zip(paths, runs))
+            with patch('bench.report_matrix.read_run', side_effect=lambda path, **_: by_path[path]):
+                data = load_matrix(paths)
+        self.assertEqual([model['model'] for model in data['models']], ['first', 'first'])
+
+    def test_cli_errors_cleanly_and_preserves_input_on_output_collision(self):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs({42: [True]}, {42: [False]}))
+            before = paths[0].read_bytes()
+            command = [sys.executable, '-B', '-m', 'bench', 'report-matrix']
+            for args, message in [
+                ([*paths, '--primary-seed', '999'], b'is not a sampling seed of any run'),
+                (paths[:1], b'requires at least two JSONL files'),
+                ([*paths, '--output', paths[0]], b'--output must differ from the result files'),
+            ]:
+                with self.subTest(args=args):
+                    result = subprocess.run(command + args, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn(b'Traceback', result.stderr)
+            self.assertEqual(paths[0].read_bytes(), before)
+
+    def test_cli_ignores_shadow_scripts_package(self):
+        root = Path(__file__).resolve().parents[1]
+        paths = sorted(FIXTURES.resolve().glob('*/full-assist-mini.jsonl'))
+        with TemporaryDirectory() as directory:
+            shadow = Path(directory) / 'scripts'
+            shadow.mkdir()
+            (shadow / '__init__.py').write_text('raise RuntimeError("shadow scripts imported")\n')
+            result = subprocess.run([sys.executable, '-B', '-m', 'bench', 'report-matrix',
+                                     *paths, '--format', 'json'], cwd=root,
+                                    env=dict(os.environ, PYTHONPATH=directory),
+                                    capture_output=True, check=True)
+        self.assertGreater(json.loads(result.stdout)['pairs'][0]['retained'], 0)
+
+    def test_cli_from_other_cwd_uses_unique_basenames_and_redacts_warning_paths(self):
+        root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory(prefix='private-matrix-path-') as directory:
+            paths = []
+            for subdir, outcomes in [('private-one', [True]), ('private-two', [False, True])]:
+                folder = Path(directory) / subdir
+                folder.mkdir()
+                path, = write_runs(folder, make_runs({42: outcomes}))
+                paths.append(path)
+            command = [sys.executable, '-B', '-m', 'bench', 'report-matrix',
+                       paths[0], paths[1].relative_to(directory)]
             options = dict(cwd=directory, env=dict(os.environ, PYTHONPATH=str(root)), capture_output=True, check=True)
-            data = json.loads(subprocess.run(command + ['--format', 'json'], **options).stdout)
+            payload = subprocess.run(command + ['--format', 'json'], **options).stdout.decode()
+            data = json.loads(payload)
             text = subprocess.run(command, **options).stdout.decode()
-            self.assertEqual([model['file'] for model in data['models']], raw_paths)
-            self.assertIn('./one&#124;side/full.jsonl', self.assert_rendering(data, text))
-            self.assertIn('other&gt;side/full.jsonl', text)
+            self.assertEqual([model['file'] for model in data['models']], ['0.jsonl', '0.jsonl (2)'])
+            warning = '0.jsonl and 0.jsonl (2) planned different task sets'
+            self.assertTrue(any(warning in item for item in data['warnings']))
+            self.assertIn(f'- {warning}', self.assert_rendering(data, text))
+            for report in (payload, text):
+                for fragment in (directory, 'private-one', 'private-two', '/0.jsonl'):
+                    self.assertNotIn(fragment, report)

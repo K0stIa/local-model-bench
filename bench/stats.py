@@ -456,7 +456,8 @@ def seed_interval_condition(a: Run, b: Run, primary_seed: int | None) -> dict:
     """Evaluate between-seed separation on the same tasks and outcomes as McNemar."""
     paired = pair_tasks(a, b)
     seeds = sorted(seed for seed, tasks in paired.items() if tasks)
-    result = dict(seeds=seeds, intervals=None, status='not applicable: fewer than 3 retained shared seeds')
+    result = dict(seeds=seeds, intervals=None, higher=None,
+                  status='not applicable: fewer than 3 retained shared seeds')
     if len(seeds) < 3:
         return result
     if primary_seed not in seeds:
@@ -477,7 +478,9 @@ def seed_interval_condition(a: Run, b: Run, primary_seed: int | None) -> dict:
         intervals.append([mean - half, mean + half])
     left, right = sorted(intervals)
     separated = left[1] < right[0] and not isclose(left[1], right[0], abs_tol=1e-14, rel_tol=0)
-    return dict(result, intervals=intervals, status='separated' if separated else 'overlap')
+    higher = ('a' if right is intervals[0] else 'b') if separated else None
+    return dict(result, intervals=intervals, higher=higher,
+                status='separated' if separated else 'overlap')
 
 
 def default_primary_seed(runs: list[Run]) -> int | None:
