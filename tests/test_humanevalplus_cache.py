@@ -410,6 +410,14 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertFalse(score['functional_pass'])
         self.assertFalse(score['strict_pass'])
 
+    def test_judge_rejects_unsupported_types_that_compare_equal(self):
+        fixture = task('    return 1\n')
+        for name, module in (('Decimal', 'decimal'), ('Fraction', 'fractions')):
+            with self.subTest(name=name), patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+                source = f'from {module} import {name}\ndef solve(x): return {name}(1)'
+                score = humanevalplus.grade(fixture, {'content': source})
+                self.assertEqual(score['status'], 'wrong_answer')
+
     def test_judge_accepts_large_bool_int_encodings_that_compare_equal(self):
         fixture = task('    return [1] * 10000\n')
         with patch.object(humanevalplus, 'execute', side_effect=run_fixture):

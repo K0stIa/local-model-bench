@@ -248,18 +248,23 @@ wall time each; the first model on a cold cache pays for reference generation
 [the reference verifier to pre-warm the cache](PUBLIC_BENCHMARKS.md#humaneval-reference-cache).
 
 A `time_budget` stop is recorded when the budget is exhausted between attempts
-or a request times out at or after the budget deadline. In the latter case the
+or when a request times out at or after the deadline and the remaining budget
+reduced its effective timeout below `--timeout`. The interrupted request keeps
+its `infra_error` result row with `score.budget_interrupted: true`. The following
 stop includes `interrupted` with `task`, `sampling_seed`, `repeat`, `elapsed_s`,
-and `request_timeout_s`; the interrupted attempt has no result row. A request
-timeout while budget remains still stops for inspection. If both stop reasons
-occur in one trace, `error_requires_inspection` takes precedence for unrun
-attempts, which are excluded.
+and `request_timeout_s`. Compare scores marked results as FAIL; `bench report`
+counts them as attempted infrastructure errors, and the expanded publication
+audit rejects traces with incomplete coverage or transport errors. Other request
+timeouts stop for inspection, including when `--timeout` was the binding limit
+and socket operations ran past the deadline. Plain `infra_error` results remain
+excluded in compare. If both stop reasons occur in a trace,
+`error_requires_inspection` takes precedence for unrun attempts, which are excluded.
 
 A later budget stop leaves matched tasks in the claim seed's retained set.
 The command warns on stderr and includes `time_budget_failures` for `a` and
 `b` (zero if none) on each JSON row. Seed rows count only their sampling seed;
-majority and mean summaries show run-wide counts. Counts include missing
-attempts even when their keys cannot be paired.
+majority and mean summaries show run-wide counts. Counts include marked results
+and attempts left unrun by the budget stop, even when their keys cannot be paired.
 The manifest supplies planned keys through `attempts` or,
 for legacy files, the declared task IDs, seeds, and repeat count. Legacy
 planned keys can use sampling seeds observed in the results when the manifest

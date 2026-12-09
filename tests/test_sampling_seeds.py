@@ -69,29 +69,46 @@ class SamplingSeedTests(unittest.TestCase):
             self.run_benchmark(*args, **kwargs)
         return [json.loads(line) for line in output.read_text().splitlines()]
 
-    def run_request_failure(self, error, elapsed):
-        def complete(endpoint, body, timeout):
-            self.assertEqual(timeout, 8)
+    def run_request_failure(self, error, elapsed, *, timeout=180, limit=2, output=None):
+        output = self.output if output is None else output
+
+        def complete(endpoint, body, effective_timeout):
+            self.assertEqual(effective_timeout, min(timeout, 8))
+            self.requests.append(body)
             clock.monotonic.return_value = elapsed
             raise error
 
         with (
             patch('bench.__main__.time') as clock,
             patch('bench.__main__.complete', side_effect=complete),
-            patch('bench.__main__.ensure_idle', return_value=None),
+            patch('bench.__main__.ensure_idle', return_value=['fixture.gguf']),
             patch('bench.__main__._preflight', return_value={}),
         ):
             clock.monotonic.side_effect = itertools.chain(
                 [0, 0, 2], iter(lambda: clock.monotonic.return_value, None),
             )
             clock.monotonic.return_value = 2
-            self.run_benchmark('--budget', '10', limit=2)
-        return [json.loads(line) for line in self.output.read_text().splitlines()]
+            self.run_benchmark('--budget', '10', '--timeout', str(timeout), limit=limit, output=output)
+        return [json.loads(line) for line in output.read_text().splitlines()]
 
     def test_mid_request_budget_expiry_scores_interrupted_and_unrun_attempts_fail(self):
         from bench.stats import read_run
 
-        manifest, stop = self.run_request_failure(urllib.error.URLError(TimeoutError()), 10)
+        error = urllib.error.URLError(TimeoutError('socket timed out'))
+        manifest, result, stop = self.run_request_failure(error, 10)
+        self.assertEqual(result['type'], 'result')
+        self.assertEqual((result['task'], result['sampling_seed'], result['repeat']),
+                         (manifest['task_ids'][0], 42, 0))
+        self.assertEqual(result['request'], self.requests[0])
+        self.assertEqual(result['loaded_before'], ['fixture.gguf'])
+        self.assertEqual((result['wall_s'], result['time']['wall_s']), (8, 8))
+        self.assertEqual(result['error'], str(error))
+        self.assertEqual(result['score'], {
+            'functional_pass': False, 'strict_pass': False, 'status': 'infra_error',
+            'budget_interrupted': True,
+        })
+        report = json.loads(self.invoke('report', str(self.output)))
+        self.assertEqual((report['attempted'], report['errors'], report['infra_error']), (1, 1, 1))
         self.assertEqual(stop, {'type': 'stop', 'reason': 'time_budget', 'interrupted': {
             'task': manifest['task_ids'][0], 'sampling_seed': 42, 'repeat': 0,
             'elapsed_s': 10, 'request_timeout_s': 8,
@@ -111,11 +128,46 @@ class SamplingSeedTests(unittest.TestCase):
         self.assertEqual(seed_row['time_budget_failures'], {'a': 2, 'b': 0})
         self.assertEqual(seed_row['c'], 2)
 
-    def test_request_timeout_with_budget_remaining_stops_for_inspection(self):
-        _, result, stop = self.run_request_failure(TimeoutError('request timeout'), 9)
+    def test_budget_interrupted_trace_hits_publication_coverage_then_transport_gate(self):
+        trace = self.directory / 'fixture-model' / 'full-bfcl.jsonl'
+        for count, rejection in ((2, 'Incomplete or duplicate task coverage'),
+                                 (1, 'Transport errors require separate inspection')):
+            with self.subTest(count=count):
+                self.run_request_failure(TimeoutError('socket timed out'), 10, limit=count, output=trace)
+                with (
+                    patch.object(summarize_expanded, 'MODELS', ['fixture-model']),
+                    patch.object(summarize_expanded, 'SUITES', {'bfcl': count}),
+                    self.assertRaisesRegex(ValueError, rejection),
+                ):
+                    summarize_expanded.audit(self.directory)
+                trace.unlink()
+
+    def assert_request_timeout_stops_for_inspection(self, elapsed, timeout):
+        from bench.stats import read_run
+
+        manifest, result, stop = self.run_request_failure(
+            TimeoutError('request timeout'), elapsed, timeout=timeout,
+        )
         self.assertEqual(result['score']['status'], 'infra_error')
+        self.assertNotIn('budget_interrupted', result['score'])
         self.assertEqual(result['error'], 'request timeout')
         self.assertEqual(stop, {'type': 'stop', 'reason': 'error_requires_inspection'})
+        run = read_run(self.output)
+        self.assertEqual(run.time_budget_failures, 0)
+        self.assertEqual(run.attempts, {(task, 42, 0): None for task in manifest['task_ids']})
+
+    def test_request_timeout_with_budget_remaining_stops_for_inspection(self):
+        self.assert_request_timeout_stops_for_inspection(elapsed=7, timeout=5)
+
+    def test_request_timeout_binding_past_budget_deadline_stops_for_inspection(self):
+        self.assert_request_timeout_stops_for_inspection(elapsed=11, timeout=5)
+
+    def test_request_timeout_equal_to_remaining_budget_stops_for_inspection(self):
+        self.assert_request_timeout_stops_for_inspection(elapsed=10, timeout=8)
+
+    def test_budget_clipped_socket_timeout_before_deadline_stops_for_inspection(self):
+        # The timeout passed to complete can also surface as an earlier socket error.
+        self.assert_request_timeout_stops_for_inspection(elapsed=9, timeout=180)
 
     def test_non_timeout_at_budget_deadline_stops_for_inspection(self):
         _, result, stop = self.run_request_failure(urllib.error.URLError(ConnectionError()), 10)
