@@ -305,9 +305,7 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
                 (row['model'] for row in rows if 'model' in row), None)
         basename = name
         if isinstance(name, str):
-            if re.match(r'^[A-Za-z]:', name):
-                basename = name[2:].replace('\\', '/')
-            basename = basename.rstrip('/').rsplit('/', 1)[-1]
+            basename = re.sub(r'^[A-Za-z]:', '', name).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
             if basename in ('', '.', '..'):
                 basename = None
         model_names.append((name, basename or run.path.name))

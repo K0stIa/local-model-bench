@@ -732,16 +732,24 @@ class ReportMatrixTest(unittest.TestCase):
 
     def test_path_like_model_names_publish_only_basename(self):
         with TemporaryDirectory() as directory:
-            paths = write_runs(directory, make_runs({42: [True]}, {42: [False]}))
-            for path, name in zip(paths, ('private-dir/model-a.gguf', r'C:\private-dir\model-b.gguf')):
+            names = ('private-dir/model-a.gguf', r'private-dir\model-b.gguf',
+                     r'\\srv\share\m.gguf', r'C:\private-dir\model-c.gguf')
+            paths = write_runs(directory, make_runs(*({42: [True]} for _ in names)))
+            for path, name in zip(paths, names, strict=True):
                 manifest, *results = path.read_text().splitlines()
                 path.write_text('\n'.join([json.dumps(dict(json.loads(manifest), model=name)), *results]) + '\n')
             data = load_matrix(paths)
-        self.assertEqual([model['model'] for model in data['models']], ['model-a.gguf', 'model-b.gguf'])
+        expected = ['model-a.gguf', 'model-b.gguf', 'm.gguf', 'model-c.gguf']
+        published = [model['model'] for model in data['models']]
+        self.assertEqual(published, expected)
         text = self.assert_rendering(data)
-        self.assertIn('| M1 | model-a.gguf |', text)
-        self.assertIn('| M2 | model-b.gguf |', text)
-        self.assertNotIn('private-dir', text)
+        for i, name in enumerate(expected, 1):
+            self.assertIn(f'| M{i} | {name} |', text)
+        serialized = json.dumps(published)
+        model_table = text.split('## Pass@1', 1)[1].split('## ', 1)[0]
+        for part in ('private-dir', 'srv', 'share'):
+            self.assertNotIn(part, serialized)
+            self.assertNotIn(part, model_table)
 
     def assert_published_model_names(self, names, expected):
         with TemporaryDirectory() as directory:
@@ -778,10 +786,10 @@ class ReportMatrixTest(unittest.TestCase):
             with self.subTest(names=names):
                 self.assert_published_model_names(names, [labels[name] for name in names])
 
-    def test_model_name_backslashes_require_a_drive_prefix(self):
+    def test_model_name_backslashes_are_always_separators(self):
         literal = '\u043c\u043e\u0434\\\u0435\u043b\u044c'
         self.assert_published_model_names([literal, r'C:\dir\model.gguf', r'a\b/c'],
-                                          [literal, 'model.gguf', 'c'])
+                                          [literal.rsplit('\\', 1)[1], 'model.gguf', 'c'])
 
     def test_plain_model_name_stays_unchanged_with_path_collision(self):
         self.assert_published_model_names(['private/plain', 'plain'], ['plain (2)', 'plain'])

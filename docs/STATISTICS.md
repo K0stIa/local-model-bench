@@ -225,9 +225,10 @@ inspection stop for an unrun model: every planned attempt scores FAIL
 When `--family-size` is omitted, the command notes the implicit size on stderr.
 Run files use basenames with numbered suffixes to distinguish duplicates.
 Path-like model names drop any leading Windows drive prefix and root, use the last
-nonempty component split on `/` (and on `\` only with a Windows drive prefix),
-fall back to the run-file label for an empty component, `.` or `..`, and use
-numbered suffixes to distinguish different originals while preserving plain names.
+nonempty component split on `/` or `\`, and fall back to the run-file label for
+an empty component, `.` or `..`. Numbered suffixes distinguish different originals
+while preserving plain names, regardless of input order. A name with a literal
+backslash (e.g. `mod\el`) is shortened to the part after the last backslash.
 Markdown and JSON record the size and its source
 (`family_size` and `family_size_source` in JSON). JSON identifies pair members
 as `model_a` and `model_b`; `b` and `c` are discordant counts.

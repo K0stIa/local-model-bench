@@ -26,10 +26,11 @@ Keep this section order in each published `results/*/REPORT.md`:
    unequal retained attempt counts can make it differ from `bench report`'s
    pooled pass@1. Run files use unique basename labels.
    Path-like model names drop any leading Windows drive prefix and root, use the
-   last nonempty component split on `/` (and on `\` only with a Windows drive
-   prefix), fall back to the run-file label for an empty component, `.` or `..`,
-   and use numbered suffixes to distinguish different originals while preserving
-   plain names.
+   last nonempty component split on `/` or `\`, and fall back to the run-file
+   label for an empty component, `.` or `..`. Numbered suffixes distinguish
+   different originals while preserving plain names, regardless of input order.
+   A name with a literal backslash (e.g. `mod\el`) is shortened to the part
+   after the last backslash.
 3. **Pairwise significance matrix:** all planned pairs, discordant counts,
    signed gaps, exact and adjusted p-values, seed-interval status, verdicts,
    and incompleteness warnings. Separate sensitivity analyses from claims.
