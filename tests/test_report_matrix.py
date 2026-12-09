@@ -1,5 +1,6 @@
 from fractions import Fraction
 import inspect
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -732,7 +733,7 @@ class ReportMatrixTest(unittest.TestCase):
     def test_path_like_model_names_publish_only_basename(self):
         with TemporaryDirectory() as directory:
             paths = write_runs(directory, make_runs({42: [True]}, {42: [False]}))
-            for path, name in zip(paths, ('private-dir/model-a.gguf', r'private-dir\model-b.gguf')):
+            for path, name in zip(paths, ('private-dir/model-a.gguf', r'C:\private-dir\model-b.gguf')):
                 manifest, *results = path.read_text().splitlines()
                 path.write_text('\n'.join([json.dumps(dict(json.loads(manifest), model=name)), *results]) + '\n')
             data = load_matrix(paths)
@@ -770,6 +771,17 @@ class ReportMatrixTest(unittest.TestCase):
     def test_model_basename_collision_distinguishes_only_different_models(self):
         self.assert_published_model_names(['a/foo', 'b/foo', 'a/foo', 'c/foo', 'foo (2)'],
                                           ['foo', 'foo (3)', 'foo', 'foo (4)', 'foo (2)'])
+
+    def test_model_basename_collision_is_order_independent(self):
+        labels = {'a/foo': 'foo', 'a/foo/': 'foo (3)', 'b/foo': 'foo (4)', 'foo (2)': 'foo (2)'}
+        for names in permutations(labels):
+            with self.subTest(names=names):
+                self.assert_published_model_names(names, [labels[name] for name in names])
+
+    def test_model_name_backslashes_require_a_drive_prefix(self):
+        literal = '\u043c\u043e\u0434\\\u0435\u043b\u044c'
+        self.assert_published_model_names([literal, r'C:\dir\model.gguf', r'a\b/c'],
+                                          [literal, 'model.gguf', 'c'])
 
     def test_plain_model_name_stays_unchanged_with_path_collision(self):
         self.assert_published_model_names(['private/plain', 'plain'], ['plain (2)', 'plain'])

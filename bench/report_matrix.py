@@ -305,26 +305,33 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
                 (row['model'] for row in rows if 'model' in row), None)
         basename = name
         if isinstance(name, str):
-            basename = re.sub(r'^[A-Za-z]:', '', name).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+            if re.match(r'^[A-Za-z]:', name):
+                basename = name[2:].replace('\\', '/')
+            basename = basename.rstrip('/').rsplit('/', 1)[-1]
             if basename in ('', '.', '..'):
                 basename = None
         model_names.append((name, basename or run.path.name))
         summaries.append(summary)
     basenames = {basename for _, basename in model_names if isinstance(basename, str)}
     used = {basename for name, basename in model_names if isinstance(basename, str) and name == basename}
-    published = {}
-    for summary, (name, basename) in zip(summaries, model_names):
-        label = basename
+    groups = {}
+    keys = []
+    for name, basename in model_names:
+        original = name if isinstance(name, str) else ''
+        keys.append((original, basename))
         if isinstance(basename, str) and name != basename:
-            key = (name, basename) if isinstance(name, str) and name else (None, basename)
-            if key not in published:
-                suffix = 2
-                if label in used:
-                    while (label := f'{basename} ({suffix})') in used or label in basenames:
-                        suffix += 1
-                published[key] = label
-                used.add(label)
-            label = published[key]
-        summary['model'] = label
+            groups.setdefault(basename, set()).add(original)
+    published = {}
+    for basename, originals in groups.items():
+        suffix = 2
+        for original in sorted(originals):
+            label = basename
+            if label in used:
+                while (label := f'{basename} ({suffix})') in used or label in basenames:
+                    suffix += 1
+            published[original, basename] = label
+            used.add(label)
+    for summary, key in zip(summaries, keys):
+        summary['model'] = published.get(key, key[1])
     source = 'implicit' if family_size is None else 'explicit'
     return build_matrix(runs, comparisons, summaries, family_size_source=source)
