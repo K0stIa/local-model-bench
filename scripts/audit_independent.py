@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
 from hashlib import sha256
-from itertools import product
+from itertools import combinations, product
 import json
 import math
 from pathlib import Path
@@ -821,6 +821,258 @@ def seed_summary(attempts):
     }
 
 
+def matrix_attempts(path):
+    with Path(path).open(encoding='utf-8') as stream:
+        records = [parse_record(line, path) for line in stream if line.strip()]
+    manifest = records[0] if records and records[0].get('type') == 'manifest' else {}
+    declared = manifest.get('sampling_seeds')
+    if declared is None:
+        seed = (manifest.get('generation') or {}).get('seed')
+        if seed is None:
+            seed = (manifest.get('profile') or {}).get('seed')
+        declared = None if seed is None else [seed]
+    plan = defaultdict(set)
+    for entry in manifest.get('attempts', []):
+        plan[entry['task'], entry.get('repeat', 0)].add(entry['seed'])
+    attempts = {}
+    inspection_stop = False
+    for row in records:
+        if row.get('type') == 'stop':
+            inspection_stop |= row.get('reason') == 'error_requires_inspection'
+        if row.get('type') != 'result':
+            continue
+        task, repeat = row['task'], row.get('repeat', 0)
+        seed = row.get('sampling_seed')
+        if seed is None:
+            seed = (row.get('request') or {}).get('seed', row.get('seed'))
+        if seed is None:
+            choices = plan.get((task, repeat)) or (
+                [LEGACY_SAMPLING_SEED] if declared is None else declared)
+            if len(choices) != 1:
+                raise ValueError(f'{path}: result row is missing its sampling seed')
+            seed, = choices
+        key = task, repeat, seed
+        if key in attempts:
+            raise ValueError(f'{path}: duplicate attempt {key!r}')
+        score = row.get('score', {})
+        status = score.get('status')
+        if score.get('budget_interrupted') is True:
+            outcome = False
+        elif 'status' in score:
+            if status not in STATUSES:
+                raise ValueError(f'{path}: unknown score.status {status!r}')
+            outcome = None if status == 'infra_error' else status == 'pass'
+        else:
+            outcome = None if row.get('error') is not None else score.get('functional_pass') is True
+        attempts[key] = outcome
+    if 'attempts' in manifest:
+        planned = {(task, repeat, seed) for (task, repeat), seeds in plan.items() for seed in seeds}
+    else:
+        seeds = declared if declared is not None else ({key[2] for key in attempts} or {LEGACY_SAMPLING_SEED})
+        planned = set(product(manifest.get('task_ids', []), range(manifest.get('repeat', 1)), seeds))
+    missing = planned - attempts.keys()
+    attempts.update(dict.fromkeys(missing, None if inspection_stop else False))
+    return attempts, missing if inspection_stop else set(), declared[0] if declared else None
+
+
+def matrix_votes(left, right, left_unrun, right_unrun):
+    # See docs/STATISTICS.md, "Scoring timeouts and infrastructure failures":
+    # require matched attempts on every shared seed; an excluded outcome drops
+    # the whole task. Inspection stops only exclude keys also planned/seen on the other side.
+    left_keys, right_keys = set(left), set(right)
+    shared_seeds = {key[2] for key in left_keys} & {key[2] for key in right_keys}
+    excluded = set()
+    for side, other_keys, unrun in ((left, right_keys, left_unrun), (right, left_keys, right_unrun)):
+        for key, outcome in side.items():
+            if outcome is None and (key not in unrun or key in other_keys):
+                excluded.add(key[0])
+    repeats = defaultdict(list)
+    for key in left_keys & right_keys:
+        task, _, seed = key
+        if task not in excluded:
+            repeats[task, seed].append((left[key], right[key]))
+    coverage = defaultdict(set)
+    for task, seed in repeats:
+        coverage[task].add(seed)
+    votes = {seed: [] for seed in sorted(shared_seeds)}
+    for (task, seed), values in repeats.items():
+        if coverage[task] == shared_seeds:
+            votes[seed].append(tuple(2 * sum(side) > len(values) for side in zip(*values)))
+    return votes
+
+
+# Student t, two-sided 95% (0.975 quantile), NIST/SEMATECH e-Handbook,
+# section 1.3.6.7.2, Critical Values of the Student's t Distribution.
+T_975 = (
+    12.706204736, 4.302652730, 3.182446305, 2.776445105, 2.570581836,
+    2.446911851, 2.364624252, 2.306004135, 2.262157163, 2.228138852,
+    2.200985160, 2.178812830, 2.160368656, 2.144786688, 2.131449546,
+    2.119905299, 2.109815578, 2.100922040, 2.093024054, 2.085963447,
+    2.079613845, 2.073873068, 2.068657610, 2.063898562, 2.059538553,
+    2.055529439, 2.051830516, 2.048407142, 2.045229642, 2.042272456,
+)
+
+
+def matrix_interval(votes, primary_seed):
+    rates = [tuple(sum(side) / len(values) for side in zip(*values))
+             for values in votes.values() if values]
+    seeds = [seed for seed, values in votes.items() if values]
+    n = len(rates)
+    if n < 3:
+        status = 'not applicable: fewer than 3 retained shared seeds'
+    elif n > 31:
+        status = 'not recomputed'
+    elif not votes.get(primary_seed):
+        status = 'not applicable: primary seed has no retained pairs'
+    else:
+        bounds = []
+        for model_rates in zip(*rates):
+            sd = stdev(model_rates)
+            if not sd:
+                return dict(seeds=seeds, status='seed variance not observed', higher=None)
+            center = math.fsum(model_rates) / n
+            radius = T_975[n - 2] * sd / math.sqrt(n)
+            bounds.append((center - radius, center + radius))
+        a, b = bounds
+        for label, gap in (('a', a[0] - b[1]), ('b', b[0] - a[1])):
+            if gap > 1e-14:
+                return dict(seeds=seeds, status='separated', higher=label)
+        status = 'overlap'
+    return dict(seeds=seeds, status=status, higher=None)
+
+
+def audit_matrix(paths, primary_seed=None):
+    """Independently reconstruct the claim matrix from raw JSONL."""
+    paths = list(paths)
+    if len(paths) < 2:
+        raise ValueError('--matrix requires at least two JSONL files')
+    runs, models, first_seeds = [], [], set()
+    for i, path in enumerate(paths, 1):
+        attempts, unrun, first = matrix_attempts(path)
+        if first is not None:
+            first_seeds.add(first)
+        runs.append((attempts, unrun))
+        counts = Counter((task, seed) for task, _, seed in attempts)
+        if len({seed for _, _, seed in attempts}) > 1 or any(n > 1 for n in counts.values()):
+            summary = seed_summary({
+                key: Attempt({}, str(path), outcome, outcome, 'pass' if outcome else 'fail', False, {})
+                for key, outcome in attempts.items() if outcome is not None
+            })
+            interval = summary['bootstrap_ci']
+            models.append(dict(id=f'M{i}', pass_at_1=summary['mean'], n=summary['n_tasks'],
+                               ci=list(interval) if interval is not None else None))
+        else:
+            retained = [outcome for outcome in attempts.values() if outcome is not None]
+            n = len(retained)
+            passes = sum(retained)
+            interval = wilson_95(passes, n)
+            models.append(dict(id=f'M{i}', pass_at_1=passes / n if n else None, n=n,
+                               ci=list(interval) if interval is not None else None))
+    seeds = {key[2] for attempts, _ in runs for key in attempts}
+    if primary_seed is None:
+        if len(first_seeds) == 1 and first_seeds <= seeds:
+            primary_seed = first_seeds.pop()
+        else:
+            primary_seed = 42 if 42 in seeds else min(seeds, default=None)
+    elif primary_seed not in seeds:
+        raise ValueError(f'--primary-seed {primary_seed} is not a sampling seed of any run')
+
+    pairs = []
+    for i, j in combinations(range(len(runs)), 2):
+        left, left_unrun = runs[i]
+        right, right_unrun = runs[j]
+        votes = matrix_votes(left, right, left_unrun, right_unrun)
+        counts = Counter(votes.get(primary_seed, []))
+        n = sum(counts.values())
+        b, c = counts[True, False], counts[False, True]
+        d = b + c
+        p = min(1.0, 2 * sum(math.comb(d, k) for k in range(min(b, c) + 1)) / 2**d)
+        total = len({key[0] for key in left.keys() | right.keys()})
+        pairs.append(dict(model_a=f'M{i + 1}', model_b=f'M{j + 1}', b=b, c=c, p=p,
+                          retained=n, dropped=total - n, incomplete=20 * (total - n) > total,
+                          delta_pp=100 * (b - c) / n if n else None,
+                          seed_interval=matrix_interval(votes, primary_seed)))
+    adjusted = 0.0
+    for rank, pair in enumerate(sorted(pairs, key=lambda row: row['p'])):
+        adjusted = max(adjusted, min(1.0, (len(pairs) - rank) * pair['p']))
+        pair['p_holm'] = adjusted
+
+    standing = {model['id']: dict(id=model['id'], beats=[], loses_to=[],
+                                  not_established_vs=[], not_evaluable_vs=[]) for model in models}
+    ranking = []
+    for pair in pairs:
+        a, b = pair['model_a'], pair['model_b']
+        interval = pair['seed_interval']
+        direction = 'a' if pair['b'] > pair['c'] else 'b'
+        if not pair['retained']:
+            pair['verdict'] = 'not evaluable'
+            relation = 'not_evaluable_vs'
+        elif (pair['p_holm'] < 0.05 and interval['status'] not in ('overlap', 'not recomputed')
+              and interval['higher'] in (None, direction)):
+            pair['verdict'] = 'significant'
+            winner, loser = (a, b) if direction == 'a' else (b, a)
+            ranking.append(dict(winner=winner, loser=loser, incomplete=pair['incomplete'],
+                                dropped=pair['dropped']))
+            standing[winner]['beats'].append(loser)
+            standing[loser]['loses_to'].append(winner)
+            continue
+        else:
+            pair['verdict'] = 'not established'
+            relation = 'not_established_vs'
+        standing[a][relation].append(b)
+        standing[b][relation].append(a)
+
+    wins_losses = {model: (set(entry['beats']), set(entry['loses_to']))
+                   for model, entry in standing.items()}
+    neighbors = {model: {other for other in entry['not_established_vs']
+                         if wins_losses[model] == wins_losses[other]}
+                 for model, entry in standing.items()}
+    ties, partial_ties, seen = [], [], set()
+    for model in standing:
+        if model in seen:
+            continue
+        component = {model}
+        frontier = [model]
+        for member in frontier:
+            new = neighbors[member] - component
+            component.update(new)
+            frontier.extend(new)
+        seen.update(component)
+        if len(component) > 1:
+            members = [member for member in standing if member in component]
+            if all(len(neighbors[member]) == len(component) - 1 for member in component):
+                ties.append(members)
+            else:
+                links = [[a, b] for a, b in combinations(members, 2) if b in neighbors[a]]
+                partial_ties.append(dict(models=members, linked_pairs=links))
+    return dict(models=models, primary_seed=primary_seed, pairs=pairs, ranking=ranking,
+                standing=list(standing.values()), tie_groups=ties, partial_ties=partial_ties)
+
+
+def matrix_discrepancies(published, actual):
+    """Compare independently audited fields, matching model IDs by input position."""
+    diffs = []
+
+    def check(path, declared, recomputed):
+        if isinstance(declared, dict) and isinstance(recomputed, dict):
+            for key, value in recomputed.items():
+                check(f'{path}.{key}' if path else key, declared.get(key, MISSING), value)
+        elif isinstance(declared, list) and isinstance(recomputed, list):
+            compare(f'{path}.length', len(declared), len(recomputed), diffs)
+            for index, (reported, audited) in enumerate(zip(declared, recomputed)):
+                check(f'{path}[{index}]', reported, audited)
+        elif (path.endswith('.pass_at_1') or '.ci[' in path) and (
+            type(declared) in (int, float) and type(recomputed) in (int, float)
+        ):
+            if not math.isclose(declared, recomputed, rel_tol=1e-12, abs_tol=1e-12):
+                compare(path, declared, recomputed, diffs)
+        else:
+            compare(path, declared, recomputed, diffs)
+
+    check('', published, actual)
+    return diffs
+
+
 def compare_publication(published, metrics, groups, diffs, warnings):
     sections = {"tokens", "time"}
     optional = set(SUM_FIELDS) | RESPONSE_MEDIANS | {"failed_task_ids", "failed_task_statuses"}
@@ -1015,8 +1267,11 @@ def write_sample(path, signoff_path, root, groups, count, seed, *, force, inputs
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-root", required=True, type=Path, help="directory of local JSONL traces")
-    parser.add_argument("--summary", required=True, type=Path, help="expanded SUMMARY.json or bench report JSON")
+    parser.add_argument("--input-root", type=Path, help="directory of local JSONL traces (legacy mode, required)")
+    parser.add_argument("--summary", type=Path, help="expanded SUMMARY.json or bench report JSON (legacy mode, required)")
+    parser.add_argument('--matrix', nargs='+', type=Path, metavar='JSONL', help='audit one result file per model')
+    parser.add_argument('--primary-seed', type=int, help='override the matrix claim seed')
+    parser.add_argument('--report-json', type=Path, help='compare against report-matrix JSON')
     parser.add_argument("--trace-glob", default="**/*.jsonl", help="trace glob relative to input root")
     parser.add_argument("--expected-tasks", type=Path, help="JSON file mapping each suite to its exact task IDs")
     parser.add_argument("--expected-counts", help="comma-separated suite=N counts of distinct tasks")
@@ -1025,6 +1280,29 @@ def main():
     parser.add_argument("--sample-seed", type=int, default=42, help="manual sample random seed (default: 42)")
     parser.add_argument("--force", action="store_true", help="replace existing review files when sampling")
     args = parser.parse_args()
+    if args.matrix is not None:
+        if args.input_root is not None or args.summary is not None:
+            parser.error('--matrix cannot be combined with --input-root or --summary')
+        try:
+            matrix = audit_matrix(args.matrix, args.primary_seed)
+            print(json.dumps(matrix, indent=2))
+            if args.report_json is not None:
+                published = parse_record(args.report_json.read_text(encoding='utf-8'), args.report_json)
+                diffs = matrix_discrepancies(published, matrix)
+                if diffs:
+                    print('Matrix discrepancies:\n' + '\n'.join(diffs), file=sys.stderr)
+                    return 1
+                print('no discrepancies', file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            print(f'Audit failed: {exc}', file=sys.stderr)
+            return 1
+        return 0
+    if args.primary_seed is not None or args.report_json is not None:
+        parser.error('--primary-seed and --report-json require --matrix')
+    missing = [flag for flag, value in (('--input-root', args.input_root), ('--summary', args.summary))
+               if value is None]
+    if missing:
+        parser.error('the following arguments are required: ' + ', '.join(missing))
     if args.sample is not None and args.sample < 1:
         parser.error("--sample must be positive")
     if args.sample is not None and args.summary.name in {"AUDIT.md", "AUDIT-SIGNOFF.json"}:

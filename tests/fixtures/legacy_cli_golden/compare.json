@@ -1,0 +1,74 @@
+[
+  {
+    "file_a": "@RAW@/synthetic-alpha/full-humanevalplus-resume.jsonl",
+    "file_b": "@RAW@/synthetic-alpha/full-humanevalplus.jsonl",
+    "analysis": "seed",
+    "sampling_seed": 42,
+    "b": 1,
+    "c": 0,
+    "p": 1.0,
+    "delta_pp": 50.0,
+    "retained": 2,
+    "dropped": 1,
+    "p_holm": 1.0,
+    "role": "claim",
+    "verdict": "not established",
+    "incomplete": true,
+    "unevaluable": false,
+    "test_basis": "task_majority_over_repeats",
+    "family_size": 3,
+    "family_size_source": "explicit",
+    "time_budget_failures": {
+      "a": 0,
+      "b": 2
+    }
+  },
+  {
+    "file_a": "@RAW@/synthetic-alpha/full-humanevalplus-resume.jsonl",
+    "file_b": "@RAW@/synthetic-beta/full-humanevalplus.jsonl",
+    "analysis": "seed",
+    "sampling_seed": 42,
+    "b": 1,
+    "c": 0,
+    "p": 1.0,
+    "delta_pp": 50.0,
+    "retained": 2,
+    "dropped": 1,
+    "p_holm": 1.0,
+    "role": "claim",
+    "verdict": "not established",
+    "incomplete": true,
+    "unevaluable": false,
+    "test_basis": "task_majority_over_repeats",
+    "family_size": 3,
+    "family_size_source": "explicit",
+    "time_budget_failures": {
+      "a": 0,
+      "b": 0
+    }
+  },
+  {
+    "file_a": "@RAW@/synthetic-alpha/full-humanevalplus.jsonl",
+    "file_b": "@RAW@/synthetic-beta/full-humanevalplus.jsonl",
+    "analysis": "seed",
+    "sampling_seed": 42,
+    "b": 0,
+    "c": 0,
+    "p": 1.0,
+    "delta_pp": 0.0,
+    "retained": 3,
+    "dropped": 0,
+    "p_holm": 1.0,
+    "role": "claim",
+    "verdict": "not established",
+    "incomplete": false,
+    "unevaluable": false,
+    "test_basis": "task_majority_over_repeats",
+    "family_size": 3,
+    "family_size_source": "explicit",
+    "time_budget_failures": {
+      "a": 2,
+      "b": 0
+    }
+  }
+]

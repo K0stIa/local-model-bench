@@ -43,7 +43,8 @@ class ExactTests(unittest.TestCase):
         from scipy.stats import binomtest
         from bench.stats import exact_binomial_test
 
-        for n in range(0, 60):
+        self.assertEqual(exact_binomial_test(0, 0), 1.0)
+        for n in range(1, 60):
             for k in range(n + 1):
                 self.assertAlmostEqual(exact_binomial_test(k, n), binomtest(k, n, 0.5).pvalue,
                                        delta=1e-12, msg=(k, n))

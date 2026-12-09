@@ -8,7 +8,17 @@ HumanEval is redistributed under its upstream MIT license; see data/humaneval/LI
 
 New candidate model manifests are pending plans, not evidence of successful downloads or inference.
 
+## Statistical report template
+
+Produce each new `results/*/REPORT.md` with `bench report-matrix`, or check
+its statistical sections against the generated output for each suite. Follow
+[the report template](REPORT_TEMPLATE.md) and retain the raw JSONL locally
+for independent recomputation. Historical aggregate-only reports cannot
+supply paired evidence for new superiority claims.
+
 ## Audit a run before publication
+
+For the paired claims, run `python3 -m scripts.audit_independent --matrix A.jsonl B.jsonl --report-json matrix.json` with the raw files in the same order used to generate the report. Pass the same `--primary-seed` if the report used an override. The audit writes recomputed JSON to stdout and reports every discrepancy in the audited fields on stderr (exit 1), or `no discrepancies` (exit 0). MDE is outside this audit.
 
 **Any discrepancy blocks publication.** Resolve every aggregate, coverage,
 or manual verdict discrepancy before publishing.
