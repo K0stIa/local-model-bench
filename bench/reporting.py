@@ -23,9 +23,14 @@ def pass_at_1_intervals(metrics):
     }
 
 
-def format_wilson_rate(rate, interval):
-    """Format a proportion and its Wilson bounds for a Markdown table."""
+def format_rate_interval(rate, interval):
+    """Format a proportion and interval for Markdown."""
     if interval is None:
         return 'n/a'
     low, high = interval
     return f'{rate:.4f} [{low:.4f}; {high:.4f}]'
+
+
+def format_wilson_rate(rate, interval):
+    """Format Wilson bounds using the shared interval display."""
+    return format_rate_interval(rate, interval)
