@@ -1,19 +1,22 @@
 # Publication report template
 
 Run `python3 -m bench report-matrix A.jsonl B.jsonl … --output REPORT.md`
-for each suite. Supply the full planned roster. Use `--primary-seed N` to
-record a predesignated claim seed, and `--format json` for machine checks.
+for each suite. Supply the full planned roster. Use `--family-size N` to check
+its unordered pair count; omitting it emits an implicit-family note on stderr.
+Use `--primary-seed N` to record a predesignated claim seed and `--format json`
+for machine checks.
 
 Keep this section order in each published `results/*/REPORT.md`:
 
 1. **Scope:** benchmark-sample and locally adapted protocol disclaimer,
-   suite, claim seed, and Holm family size.
+   suite, claim seed, and Holm family size and source.
 2. **Pass@1:** model IDs, denominators, point estimates, and labeled 95%
    Wilson or task-cluster bootstrap intervals.
 3. **Pairwise significance matrix:** all planned pairs, discordant counts,
    signed gaps, exact and adjusted p-values, seed-interval status, verdicts,
    and incompleteness warnings. Separate sensitivity analyses from claims.
-4. **Ranking:** established pairwise arrows and explicitly labeled ties.
+4. **Ranking:** established pairwise arrows (with dropped-task warnings when
+   incomplete), explicitly labeled tie groups, and a standing for every model.
 5. **Sample-size limitations:** retained paired task counts, MDE planning
    scenarios, and observed discordance and MDE for each pair.
 

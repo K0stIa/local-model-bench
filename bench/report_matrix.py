@@ -4,6 +4,8 @@ from dataclasses import asdict
 from functools import cache
 from itertools import combinations
 import json
+from math import comb
+from pathlib import Path
 
 from scripts.mde import minimum_detectable_effect
 
@@ -30,10 +32,14 @@ def _mde_pp(n, discordance):
     return None if effect is None else 100 * effect
 
 
-def model_summary(run, rows):
+def model_summary(run):
     """Use a task-level Wilson count, or the existing multi-seed estimator."""
     if len(run.seeds) > 1:
-        summary = summarize_seeds(rows)
+        summary = summarize_seeds(
+            dict(type='result', task=task, sampling_seed=seed, repeat=repeat,
+                 score=dict(functional_pass=outcome, status='pass' if outcome else 'fail'))
+            for (task, seed, repeat), outcome in run.attempts.items() if outcome is not None
+        )
         interval = summary['bootstrap_ci']
         return dict(pass_at_1=summary['mean'], n=summary['n_tasks'],
                     ci=list(interval) if interval is not None else None,
@@ -44,14 +50,20 @@ def model_summary(run, rows):
             tasks.setdefault(task, []).append(outcome)
     n = len(tasks)
     passes = sum(2 * sum(values) > len(values) for values in tasks.values())
+    method = '95% Wilson'
+    if any(len(values) > 1 for values in tasks.values()):
+        method += ' over tasks (task outcome = strict majority of repeats)'
     return dict(pass_at_1=passes / n if n else None, n=n,
-                ci=wilson_95_bounds(passes, n), method='95% Wilson')
+                ci=wilson_95_bounds(passes, n), method=method)
 
 
-def build_matrix(runs, comparisons, summaries):
+def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit', file_labels=None):
     """Combine run summaries and comparison rows into JSON-ready report data."""
-    models = [dict(summary, id=f'M{i}', file=run.path.name)
-              for i, (run, summary) in enumerate(zip(runs, summaries, strict=True), 1)]
+    if file_labels is None:
+        file_labels = [str(run.path) for run in runs]
+    models = [dict(summary, id=f'M{i}', file=label, time_budget_failures=run.time_budget_failures,
+                   unrecorded=run.unrecorded)
+              for i, (run, summary, label) in enumerate(zip(runs, summaries, file_labels, strict=True), 1)]
     lookup = {str(run.path): (model['id'], run) for model, run in zip(models, runs)}
     claim, sensitivity, ranking = [], [], []
     for comparison in comparisons:
@@ -60,7 +72,7 @@ def build_matrix(runs, comparisons, summaries):
         fields = asdict(comparison)
         for key in ('file_a', 'file_b'):
             del fields[key]
-        row = dict(fields, a=a, b_model=b, incomplete=comparison.incomplete,
+        row = dict(fields, model_a=a, model_b=b, incomplete=comparison.incomplete,
                    unevaluable=comparison.unevaluable)
         status = 'not evaluable' if comparison.unevaluable else comparison.verdict
         if comparison.role != 'claim' and status == 'significant':
@@ -71,22 +83,46 @@ def build_matrix(runs, comparisons, summaries):
             if status == 'significant' and interval['status'] == 'overlap':
                 status = 'not established'
             if status == 'significant':
-                ranking.append([a, b] if comparison.delta_pp > 0 else [b, a])
+                winner, loser = (a, b) if comparison.delta_pp > 0 else (b, a)
+                ranking.append(dict(winner=winner, loser=loser, incomplete=comparison.incomplete,
+                                    dropped=comparison.dropped))
             n = comparison.retained
             fraction = (comparison.b + comparison.c) / n if n else None
             mde = _mde_pp(n, fraction) if n else None
-            row.update(discordance=fraction, observed_mde_pp=mde,
-                       gap_below_mde=(mde is not None and abs(comparison.delta_pp) < mde))
+            unreachable = n > 0 and mde is None
+            row.update(discordance=fraction, observed_mde_pp=mde, mde_unreachable=unreachable,
+                       gap_below_mde=(status == 'not established' and n > 0 and
+                                      (unreachable or abs(comparison.delta_pp) < mde)))
             claim.append(row)
         else:
             sensitivity.append(row)
         row['verdict'] = status
-    ties = {frozenset((row['a'], row['b_model'])) for row in claim
-            if row['verdict'] == 'not established'}
+    standing = {model['id']: dict(id=model['id'], beats=[], loses_to=[],
+                                  not_established_vs=[], not_evaluable_vs=[])
+                for model in models}
+    for arrow in ranking:
+        winner, loser = arrow['winner'], arrow['loser']
+        standing[winner]['beats'].append(loser)
+        standing[loser]['loses_to'].append(winner)
+    for row in claim:
+        a, b = row['model_a'], row['model_b']
+        if row['verdict'] in ('not established', 'not evaluable'):
+            key = row['verdict'].replace(' ', '_') + '_vs'
+            standing[a][key].append(b)
+            standing[b][key].append(a)
+    for entry in standing.values():
+        if entry['beats'] or entry['loses_to']:
+            entry['label'] = 'established pairwise claim'
+        elif entry['not_established_vs']:
+            entry['label'] = f'no established difference from any compared model; {NOT_ESTABLISHED}'
+        else:
+            entry['label'] = 'no evaluable comparison'
+    ties = {frozenset((a, b)) for a, entry in standing.items() for b in entry['not_established_vs']
+            if entry['beats'] == standing[b]['beats'] and entry['loses_to'] == standing[b]['loses_to']}
     groups = []
-    remaining = {model['id'] for model in models}
+    remaining = set(standing)
     while remaining:
-        group = {min(remaining)}
+        group = {next(model for model in standing if model in remaining)}
         while True:
             neighbors = {member for edge in ties if edge & group for member in edge}
             if neighbors <= group:
@@ -94,11 +130,12 @@ def build_matrix(runs, comparisons, summaries):
             group.update(neighbors)
         remaining.difference_update(group)
         if len(group) > 1 and all(frozenset(pair) in ties for pair in combinations(group, 2)):
-            groups.append(sorted(group))
+            groups.append([model for model in standing if model in group])
     return dict(suite=next((run.suite for run in runs if run.suite), None), models=models,
                 primary_seed=claim[0]['sampling_seed'] if claim else None,
-                family_size=len(claim), pairs=claim, sensitivity=sensitivity,
-                ranking=ranking, tie_groups=groups, warnings=comparability_warnings(runs),
+                family_size=len(claim), family_size_source=family_size_source,
+                pairs=claim, sensitivity=sensitivity, ranking=ranking, standing=list(standing.values()),
+                tie_groups=groups, warnings=comparability_warnings(runs),
                 mde_scenarios=[dict(n=n, mde_pp=[_mde_pp(n, q) for q in SCENARIOS])
                                for n in sorted({row['retained'] for row in claim})])
 
@@ -108,14 +145,14 @@ def _cell(value):
 
 
 def _number(value):
-    return 'n/a' if value is None else repr(value)
+    return 'n/a' if value is None else format(value, '.6g')
 
 
 def markdown_report(data):
     """Render the sections defined by the publication template."""
     lines = ['# Benchmark comparison', '', DISCLAIMER, '',
              f"Suite: {_cell(data['suite'] or 'unspecified')}. Claim seed: {data['primary_seed']}. "
-             f"Holm family: {data['family_size']} pairs.", '', '## Pass@1', '',
+             f"Holm family: {data['family_size']} pairs ({data['family_size_source']}).", '', '## Pass@1', '',
              '| ID | Model | Run file | n | Pass@1 [95% CI] | Method |',
              '| --- | --- | --- | ---: | ---: | --- |']
     for model in data['models']:
@@ -124,6 +161,10 @@ def markdown_report(data):
             rate = f"{model['pass_at_1']:.4f} (CI unavailable)"
         name = _cell(model.get('model', model['file']))
         lines.append(f"| {model['id']} | {name} | {_cell(model['file'])} | {model['n']} | {rate} | {model['method']} |")
+    for model in data['models']:
+        counts = [f'{model[key]} {key}' for key in ('time_budget_failures', 'unrecorded') if model[key]]
+        if counts:
+            lines.extend(['', f"- {model['id']}: {', '.join(counts)}; scored FAIL in pass@1."])
     for warning in data['warnings']:
         lines.extend(['', f'- {_cell(warning)}'])
     for heading, rows in [('Pairwise significance matrix', data['pairs']),
@@ -138,14 +179,25 @@ def markdown_report(data):
                        'descriptive': 'point estimate only; not tested'}.get(row['verdict'], row['verdict'])
             if row['incomplete']:
                 verdict += '; underpowered / incomplete'
-            fields = [row[key] for key in ('a', 'b_model', 'analysis', 'sampling_seed', 'retained',
+            fields = [row[key] for key in ('model_a', 'model_b', 'analysis', 'sampling_seed', 'retained',
                                           'dropped', 'b', 'c', 'p', 'p_holm', 'delta_pp')]
             cells = [value if isinstance(value, str) else _number(value) for value in fields]
             cells += [verdict, row.get('seed_interval', {}).get('status', '—')]
             lines.append('| ' + ' | '.join(cells) + ' |')
     lines.extend(['', '## Ranking', '', 'Arrows list established pairwise claims only.'])
-    lines.extend(f'- {a} > {b}' for a, b in data['ranking'])
+    for arrow in data['ranking']:
+        line = f"- {arrow['winner']} > {arrow['loser']}"
+        if arrow['incomplete']:
+            line += f" (underpowered / incomplete: {arrow['dropped']} dropped)"
+        lines.append(line)
     lines.extend(f"- Tie group: {', '.join(group)} ({NOT_ESTABLISHED})" for group in data['tie_groups'])
+    lines.extend(['', '### Standing', ''])
+    for entry in data['standing']:
+        details = [f'{text}: {", ".join(entry[key])}' for key, text in (
+            ('beats', 'established vs'), ('loses_to', 'established against'),
+            ('not_established_vs', 'not established vs'), ('not_evaluable_vs', 'not evaluable vs'),
+        ) if entry[key]]
+        lines.append(f"- {entry['id']}: {entry['label']}" + (f" ({'; '.join(details)})" if details else ''))
     lines.extend(['', f'## {LIMITATIONS}', '',
                   'MDE in pp at 80% power for one exact test (α = 0.05). Holm and the seed '
                   'interval condition can reduce claim power.', '',
@@ -157,18 +209,28 @@ def markdown_report(data):
     lines.extend(['', '| A | B | n | Observed discordance (fraction) | MDE (pp) |',
                   '| --- | --- | ---: | ---: | ---: |'])
     for row in data['pairs']:
-        lines.append(f"| {row['a']} | {row['b_model']} | {row['retained']} | "
-                     f"{_number(row['discordance'])} | {_number(row['observed_mde_pp'])} |")
+        mde = 'unreachable' if row['mde_unreachable'] else _number(row['observed_mde_pp'])
+        lines.append(f"| {row['model_a']} | {row['model_b']} | {_number(row['retained'])} | "
+                     f"{_number(row['discordance'])} | {mde} |")
     for row in data['pairs']:
         if row['gap_below_mde']:
-            lines.append(f"\n- {row['a']} / {row['b_model']}: observed gap {abs(row['delta_pp'])!r} pp "
-                         f"is below the MDE {row['observed_mde_pp']!r} pp at the observed discordance "
+            detail = ('the MDE is unreachable at the observed discordance' if row['mde_unreachable'] else
+                      f"observed gap {_number(abs(row['delta_pp']))} pp is below the MDE "
+                      f"{_number(row['observed_mde_pp'])} pp at the observed discordance")
+            lines.append(f"\n- {row['model_a']} / {row['model_b']}: {detail} "
                          '— a not-established verdict is NOT evidence of equality.')
     return '\n'.join(lines) + '\n'
 
 
-def load_matrix(paths, primary_seed=None):
+def load_matrix(paths, primary_seed=None, *, family_size=None):
     """Read local JSONL inputs and build one suite's matrix."""
+    file_labels = list(map(str, paths))
+    paths = list(map(Path, file_labels))
+    pair_count = comb(len(paths), 2)
+    if family_size is not None and family_size != pair_count:
+        raise ValueError(f'--family-size {family_size} does not match the unordered pair count '
+                         f'of {pair_count} from {len(paths)} input files; '
+                         'supply all files in the planned family')
     if len({path.resolve() for path in paths}) != len(paths):
         raise ValueError('provide one distinct result file per model')
     runs = [read_run(path) for path in paths]
@@ -184,7 +246,8 @@ def load_matrix(paths, primary_seed=None):
     for run in runs:
         with run.path.open(encoding='utf-8') as stream:
             rows = [json.loads(line) for line in stream if line.strip()]
-        summary = model_summary(run, rows)
+        summary = model_summary(run)
         summary['model'] = next((row['model'] for row in rows if row.get('model')), run.path.name)
         summaries.append(summary)
-    return build_matrix(runs, comparisons, summaries)
+    source = 'implicit' if family_size is None else 'explicit'
+    return build_matrix(runs, comparisons, summaries, family_size_source=source, file_labels=file_labels)

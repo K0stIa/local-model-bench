@@ -1,0 +1,4 @@
+warning: @RAW@/synthetic-alpha/full-humanevalplus.jsonl: 2 attempts interrupted or left unrun by time_budget; scored FAIL
+warning: @RAW@/synthetic-alpha/full-humanevalplus-resume.jsonl and @RAW@/synthetic-alpha/full-humanevalplus.jsonl planned different task sets (0 only in the first, 1 only in the second)
+warning: @RAW@/synthetic-alpha/full-humanevalplus-resume.jsonl and @RAW@/synthetic-beta/full-humanevalplus.jsonl planned different task sets (0 only in the first, 1 only in the second)
+note: Holm family size is 3 (implicit, from the supplied files); use --family-size to check the planned size

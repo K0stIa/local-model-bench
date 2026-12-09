@@ -210,7 +210,9 @@ def _parse_args(argv=None):
                          help='Sampling seed whose rows are marked CLAIM (default: the manifests\' common '
                               'first seed, else 42, else the smallest seed)')
     matrix = sub.add_parser('report-matrix', help='Generate a publication comparison matrix')
-    matrix.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL')
+    matrix.add_argument('paths', nargs='+', metavar='JSONL')
+    matrix.add_argument('--family-size', type=int, metavar='N',
+                        help='Require N unordered file pairs in the Holm family')
     matrix.add_argument('--primary-seed', type=int)
     matrix.add_argument('--format', choices=('markdown', 'json'), default='markdown')
     matrix.add_argument('--output', type=pathlib.Path)
@@ -516,9 +518,12 @@ def main():
         from .report_matrix import load_matrix, markdown_report
 
         try:
-            if args.output and args.output.resolve() in {path.resolve() for path in args.paths}:
+            if args.output and args.output.resolve() in {pathlib.Path(path).resolve() for path in args.paths}:
                 raise ValueError('--output must differ from the result files')
-            matrix = load_matrix(args.paths, args.primary_seed)
+            matrix = load_matrix(args.paths, args.primary_seed, family_size=args.family_size)
+            if matrix['family_size_source'] == 'implicit':
+                print(f"note: Holm family size is {matrix['family_size']} (implicit, from the supplied files); "
+                      'use --family-size to check the planned size', file=sys.stderr)
             text = (json.dumps(matrix, indent=2, ensure_ascii=False) + '\n'
                     if args.format == 'json' else markdown_report(matrix))
             if args.output:

@@ -207,8 +207,13 @@ seeds needed to apply the claim rule.
 `bench report-matrix` uses one JSONL per model from a single suite. It applies
 Holm to all supplied pairs on the selected claim seed, using p = 1 for pairs
 without retained tasks. Secondary seeds, pooled analyses, and a primary-seed
-retest excluding ambiguous outcomes are sensitivity rows only. Use `--primary-seed` to select the predesignated seed; the default
-matches `bench compare`.
+retest excluding ambiguous outcomes are sensitivity rows only. Use
+`--primary-seed` to select the predesignated seed; the default matches
+`bench compare`. Use `--family-size N` to check the planned unordered pair
+count (mismatch exits with status 2). When omitted, the command notes the
+implicit size on stderr. Markdown and JSON record the size and its source
+(`family_size` and `family_size_source` in JSON). JSON identifies pair members
+as `model_a` and `model_b`; `b` and `c` are discordant counts.
 
 An arrow identifies a pair with Holm-adjusted McNemar p < 0.05 and separated
 seed t intervals when applicable. Endpoints that touch overlap. With fewer
@@ -216,14 +221,21 @@ than three retained shared seeds or zero observed seed variance, the arrow
 depends on McNemar alone. Matched repeats use the same strict majority vote
 as `bench compare`. The pass@1 table uses one strict majority outcome per
 retained task for a single seed; multiple seeds use the descriptive bootstrap
-estimator above.
+estimator above. With single-seed repeats this differs from `bench report`,
+which pools attempts. Both matrix estimators use the comparison attempt rules:
+infra errors are excluded, and time-budget and unrecorded failures are counted
+and shown under the table.
 
 **Difference not established** means a claim condition failed. A tie group
-collects mutually unestablished comparisons, and provides no evidence that
-models are equivalent. Pairs without retained tasks are **not evaluable**.
+collects mutually unestablished comparisons with the same established claim
+relationships. Every model has a standing, and incomplete claims carry a
+warning on the arrow. Pairs without retained tasks are **not evaluable**.
 The MDE estimates the gap required for 80% power in one unadjusted test,
 given the pair's retained n and an assumed discordance. The observed-discordance
 calculation is a sample-size diagnostic; it does not change the verdict.
+When tasks are retained but the target power is unattainable, the MDE is
+`unreachable` (`mde_unreachable` in JSON). Below-MDE and unreachable-MDE
+notes are shown only for pairs whose difference was not established.
 
 ## Compare result files
 

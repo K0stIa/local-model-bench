@@ -3,11 +3,10 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import cache
 from itertools import combinations, product
 import json
-from functools import cache
-from math import cos, expm1, fsum, log, log1p, pi, sin, sqrt, tan
-from math import isclose
+from math import cos, expm1, fsum, isclose, log, log1p, pi, sin, sqrt, tan
 from pathlib import Path
 from random import Random
 from statistics import NormalDist, fmean, quantiles, stdev

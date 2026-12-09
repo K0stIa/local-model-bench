@@ -830,7 +830,6 @@ def audit_matrix(paths, primary_seed):
         manifest = records[0]
         _, _, plan = manifest_plan(manifest, path)
         attempts = {}
-        group = {}
         for index, row in enumerate(records[1:], 2):
             if row['type'] != 'result':
                 continue
@@ -839,7 +838,6 @@ def audit_matrix(paths, primary_seed):
             if seed is None and len(plan.sampling_seeds) == 1:
                 seed = plan.sampling_seeds[0]
             key = row['task'], row['repeat'], seed
-            group[key] = attempt
             interrupted = row.get('score', {}).get('budget_interrupted') is True
             attempts[key] = (False if interrupted else None if attempt.status == 'infra_error'
                              else attempt.functional)
@@ -849,7 +847,10 @@ def audit_matrix(paths, primary_seed):
             attempts.setdefault(key, None if missing else False)
         runs.append((attempts, unrun))
         if len({key[2] for key in attempts}) > 1:
-            summary = seed_summary(group)
+            summary = seed_summary({
+                key: Attempt({}, str(path), outcome, outcome, 'pass' if outcome else 'fail', False, {})
+                for key, outcome in attempts.items() if outcome is not None
+            })
             interval = summary['bootstrap_ci']
             models.append(dict(pass_at_1=summary['mean'], n=summary['n_tasks'],
                                ci=list(interval) if interval is not None else None))
