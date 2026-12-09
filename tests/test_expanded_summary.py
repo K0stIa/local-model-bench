@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bench import bfcl
+from bench import bfcl, humanevalplus
 from bench.status import Status
 
 path = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'summarize_expanded.py'
@@ -28,6 +28,54 @@ class CoverageTests(unittest.TestCase):
     def test_transport_error_rejected(self):
         with self.assertRaises(ValueError):
             module.validate_coverage([{'task': 'a', 'error': 'interrupted'}], ['a'])
+
+    def test_audit_rejects_mixed_humanevalplus_protocols_and_accepts_historical_v2(self):
+        tasks = [{'id': 'HumanEval/0', 'messages': [],
+                  'source': {'base_input': [[]], 'plus_input': []}}]
+        models = ('first', 'second')
+        v2 = 'humanevalplus-full-inputs-chat-differential-v2'
+        profile = {'temperature': 0, 'seed': 42, 'max_tokens': 2048,
+                   'chat_template_kwargs': {'enable_thinking': False}}
+        header = {'type': 'manifest', 'seed': 42, 'repeat': 1, 'profile': profile,
+                  'runtime_manifest': {'model_file': 'fixture.gguf'}, 'git_commit': 'fixture',
+                  'source_sha256': 'fixture', 'timeout': 10}
+        bfcl_tasks = [{'id': category, 'category': category, 'messages': []}
+                      for category in ('simple_python', 'multiple', 'irrelevance')]
+        suites = {'humanevalplus': tasks, 'bfcl': bfcl_tasks}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(module, 'MODELS', models),
+              patch.object(module, 'SUITES', {suite: len(group) for suite, group in suites.items()}),
+              patch.object(module, 'load_suite', side_effect=suites.__getitem__)):
+            root = pathlib.Path(directory)
+
+            def write(path, protocol, rows):
+                path.write_text('\n'.join(map(json.dumps, [dict(header, protocol=protocol), *rows])) + '\n')
+
+            for model in models:
+                (root / model).mkdir()
+                for suite, group in suites.items():
+                    rows = [{'type': 'result', 'task': task['id'], 'repeat': 0,
+                             'request': module.build_body(model, task, profile), 'wall_s': 1,
+                             'response': {'model': 'fixture.gguf', 'timings': {'predicted_per_second': 1}},
+                             'score': {'functional_pass': True, 'strict_pass': True, 'input_cases': 1}}
+                            for task in group]
+                    write(root / model / f'full-{suite}.jsonl', v2 if suite == 'humanevalplus' else bfcl.PROTOCOL,
+                          rows)
+            resumed = root / 'first' / 'full-humanevalplus-resumed.jsonl'
+            write(resumed, v2, [])
+            report = module.audit(root)
+            self.assertEqual(report['models']['first']['suites']['humanevalplus']['attempted'], 1)
+
+            write(resumed, humanevalplus.PROTOCOL, [])
+            with self.assertRaisesRegex(AssertionError, 'first.*mixed HumanEval\\+ protocols'):
+                module.audit(root)
+            write(resumed, v2, [])
+
+            second = root / 'second' / 'full-humanevalplus.jsonl'
+            _, *rows = map(json.loads, second.read_text().splitlines())
+            write(second, humanevalplus.PROTOCOL, rows)
+            with self.assertRaisesRegex(ValueError, 'different HumanEval\\+ protocols'):
+                module.audit(root)
 
     def test_audit_counts_statuses_per_model_suite_and_category(self):
         fixture_suites = {

@@ -5,8 +5,9 @@
 # Upstream file SHA256: 2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538
 # Source pin recorded in data/bfcl/PROVENANCE.json.
 # Adapted Python-only port for decoded single-turn calls with original names.
-# Omits Java/JavaScript conversion and model-specific name handling. Adds a
-# no-call irrelevance branch and a guard for malformed dictionary items, and
+# Omits Java/JavaScript conversion and model-specific name handling.
+# modified: Adds a no-call irrelevance branch, a guard for malformed dictionary
+# items, and a MissingArrayItems guard for array/tuple parameter schemas. It
 # rewrites diagnostics, limiting failures to one error entry. Lookup of a
 # missing function description raises StopIteration instead of returning None.
 # See data/bfcl/LICENSE for the upstream Apache-2.0 license.
@@ -33,12 +34,6 @@ def _failure(error_type, detail):
 
 class MissingArrayItems(ValueError):
     pass
-
-
-def missing_array_items(schema):
-    for param, property_schema in schema['properties'].items():
-        if property_schema['type'] in ('array', 'tuple') and not _has_array_item_type(property_schema):
-            yield ('properties', param)
 
 
 def _has_array_item_type(property_schema):

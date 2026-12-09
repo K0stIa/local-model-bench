@@ -59,13 +59,13 @@ class _CandidateCapture:
                 self._diagnose(field)
             if ended:
                 self._flush_separator()
-                self._diagnose(self.pending)
-                self.pending.clear()
-                if self.noise:
+                if self.noise or self.pending:
+                    self._diagnose(self.pending)
                     self._diagnose(b'\n')
                 else:
                     # An empty line immediately before a chunk is its framing.
                     self.separator = True
+                self.pending.clear()
                 self.noise = False
 
     def _flush_separator(self):

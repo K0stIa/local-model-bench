@@ -174,7 +174,7 @@ def grade(task, message):
             mapping = task.get('name_mapping')
             original_name = (mapping or {}).get(name, name)
             if mapping is not None and name not in mapping:
-                if task.get('category') not in ('parallel', 'parallel_multiple'):
+                if task.get('category') not in ('multiple', 'parallel', 'parallel_multiple'):
                     return dict(result, status=Status.WRONG_ANSWER, official_ast_error={
                         'type': 'simple_function_checker:wrong_func_name',
                         'details': ['Function name is absent from the advertised tools.'],

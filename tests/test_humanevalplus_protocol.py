@@ -1,5 +1,6 @@
 """Offline checks for typed differential outputs and separate stdout budgets."""
 import gzip
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -27,7 +28,17 @@ class TypedOutputTests(unittest.TestCase):
                 self.assertIs(type(result), type(value))
                 self.assertEqual(result.tobytes(), value.tobytes())
 
+    def test_numpy_void_and_object_array_remain_unsupported(self):
+        # NumPy object indexing yields the underlying Python object, not an np.generic.
+        for value in (np.void(b'a'), np.array([object()], dtype=object), np.object_(object())):
+            with self.subTest(kind=type(value)), self.assertRaises(TypeError):
+                reference_values.encode(value)
+
     def test_judge_compares_exactly_before_same_type_tolerance(self):
+        strings = list(np.array(['a', 'skip', 'b'])[[True, False, True]])
+        self.assertEqual(reference_values.decode(reference_values.encode(strings)), ['a', 'b'])
+        self.assertIs(type(reference_values.decode(reference_values.encode(strings[0]))), str)
+        self.assertIs(type(reference_values.decode(reference_values.encode(np.bytes_(b'a')))), bytes)
         def payload(value):
             return gzip.compress(reference_values.encode(value).encode('ascii') + b'\n')
 
@@ -36,6 +47,9 @@ class TypedOutputTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             for want, got, atol, verdict in (
+                (['a', 'b'], strings, 0, 'pass'),
+                (b'a', np.bytes_(b'a'), 0, 'pass'),
+                ({'a': [b'b', 'c']}, {np.str_('a'): [np.bytes_(b'b'), np.str_('c')]}, 0, 'pass'),
                 (1.0, np.float64(1.0), 0, 'pass'),
                 (1.0, np.float64(1.0000001), 0, 'fail'),
                 (np.float64(1.0), np.float64(1.0000001), 0, 'pass'),
@@ -70,6 +84,11 @@ class TypedOutputTests(unittest.TestCase):
 
 
 class GeneratorIdentityTests(unittest.TestCase):
+    def test_provenance_pins_current_v3_protocol(self):
+        provenance = json.loads((hep.ROOT / 'data/humanevalplus/PROVENANCE.json').read_text())
+        self.assertEqual(provenance['protocol'], hep.PROTOCOL)
+        self.assertEqual(hep.PROTOCOL, 'humanevalplus-full-inputs-chat-differential-v3')
+
     def test_generator_digest_tracks_codec_and_reference_template(self):
         digest = hep._generator_digest()
         for name in ('VALUE_CODEC', '_GENERATOR_SOURCE'):

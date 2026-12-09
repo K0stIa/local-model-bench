@@ -16,9 +16,6 @@ from unittest.mock import patch
 
 from bench import bfcl, bfcl_regrade
 from bench.__main__ import main as bench_main
-from bench.bfcl_ast import missing_array_items
-from bench.core import select_tasks
-
 
 def native_message(calls):
     return {'role': 'assistant', 'content': 'No suitable function.' if not calls else None,
@@ -62,16 +59,33 @@ class BFCLTests(unittest.TestCase):
         self.assertEqual({c: sum(t['category'] == c for t in tasks) for c in bfcl.CATEGORIES}, dict.fromkeys(bfcl.CATEGORIES, 20))
         self.assertEqual(tasks, bfcl.load())
 
-    def test_shipped_and_seeded_schemas_have_items_for_every_array(self):
+    def test_shipped_schemas_have_items_for_every_array(self):
+        # subset.jsonl ships exactly 100 tasks, so selecting 100 with seed 42 checks the same tasks.
         tasks = bfcl.load()
-        for name, group in (('shipped', tasks), ('seed 42', select_tasks(tasks, 100, 42))):
-            with self.subTest(group=name):
-                self.assertEqual(len(group), 100)
-                functions = [(task['id'], function) for task in group
-                             for function in task['source']['question']['function']]
-                self.assertEqual(len(functions), 175)
-                self.assertEqual([(task_id, function['name'], path) for task_id, function in functions
-                                  for path in missing_array_items(function['parameters'])], [])
+        self.assertEqual(len(tasks), 100)
+        functions = [(task['id'], function) for task in tasks
+                     for function in task['source']['question']['function']]
+        self.assertEqual(len(functions), 175)
+        for task_id, function in functions:
+            for param, schema in function['parameters']['properties'].items():
+                if schema['type'] in ('array', 'tuple'):
+                    with self.subTest(task=task_id, function=function['name'], param=param):
+                        self.assertIsInstance(schema.get('items'), dict)
+                        self.assertIn('type', schema['items'])
+
+    def test_multiple_checks_count_before_unadvertised_name(self):
+        task = fixture_task([{'f.original': {}}], {}, [], 'multiple', name='f.original')
+        task['name_mapping'] = {'f_original': 'f.original'}
+        for names, label in (
+            (['f.original'], 'simple_function_checker:wrong_func_name'),
+            (['f.original', 'f_original'], 'multiple_function_checker:wrong_count'),
+            (['f_original', 'f.original'], 'multiple_function_checker:wrong_count'),
+        ):
+            with self.subTest(names=names):
+                score = bfcl.grade(task, native_message([(name, {}) for name in names]))
+                self.assertEqual(score['status'], 'wrong_answer')
+                self.assertFalse(score['functional_pass'])
+                self.assertEqual(score['official_ast_error']['type'], label)
 
     def test_missing_array_items_is_explicit_task_data_failure(self):
         for schema in ({'type': 'array'}, {'type': 'tuple'},
@@ -468,6 +482,27 @@ class BFCLMessageShapeTests(unittest.TestCase):
 
 
 class BFCLRunTests(unittest.TestCase):
+    def test_missing_array_items_stops_unattended_bench_run(self):
+        task = fixture_task([{'f': {'x': [[1]]}}], {'x': {'type': 'array'}}, ['x'])
+        tasks = [dict(task, id=f'fixture-{i}', kind='bfcl', protocol=bfcl.PROTOCOL, messages=[])
+                 for i in range(2)]
+        response = {'choices': [{'message': native_message([('f', {'x': [1]})]), 'finish_reason': 'stop'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'run.jsonl'
+            args = ['bench', 'run', '--endpoint', 'http://127.0.0.1/v1', '--model', 'fixture',
+                    '--suite', 'bfcl', '--limit', '2', '--profile', 'profiles/native-default.json',
+                    '--output', str(output)]
+            with (patch.object(sys, 'argv', args), patch('bench.bfcl.load', return_value=tasks),
+                  patch('bench.__main__.ensure_idle', return_value=None),
+                  patch('bench.__main__.complete', return_value=response) as complete,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                bench_main()
+            complete.assert_called_once()
+            _, result, stop = map(json.loads, output.read_text().splitlines())
+        self.assertEqual(result['score']['status'], 'infra_error')
+        self.assertEqual(result['score']['status_reason'], 'missing_array_items')
+        self.assertEqual(stop['reason'], 'error_requires_inspection')
+
     def test_bench_run_stores_raw_verdicts_and_preserves_length_override(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
         message = native_message([('predict_house_price', {

@@ -607,6 +607,18 @@ class CandidateCaptureTests(unittest.TestCase):
                 self.assertEqual(result['timeout'], wall_timeout)
                 self.assertEqual(result['captured_stdout'], b'')
 
+    def test_prefix_and_malformed_chunk_diagnostics_keep_newlines(self):
+        prefix = humanevalplus.CANDIDATE_PAYLOAD
+        for line in (b'C', b'CAND', prefix, prefix + b'A', prefix + b'====', prefix + b'!'):
+            for framing in (b'', b'\n'):
+                with self.subTest(line=line, framing=framing):
+                    capture = sandbox._CandidateCapture(prefix)
+                    capture.extend(line + b'\n' + framing + prefix[:4])
+                    capture.extend(prefix[4:] + b'YQ==\nnext diagnostic\n')
+                    capture.finish()
+                    self.assertEqual(capture.diagnostics, line + b'\nnext diagnostic\n')
+                    self.assertEqual(capture.chunks, prefix + b'YQ==\n')
+
     def test_chunk_separators_do_not_hide_candidate_diagnostics(self):
         prefix = humanevalplus.CANDIDATE_PAYLOAD
         capture = sandbox._CandidateCapture(prefix)

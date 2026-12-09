@@ -6,10 +6,10 @@ import struct
 
 def _pack(value):
     kind = type(value)
-    if type.__getattribute__(kind, '__module__') != 'builtins' and any(
-        type.__getattribute__(base, '__module__') == 'numpy'
-        for base in type.__getattribute__(kind, '__mro__')
-    ):
+    if (not issubclass(kind, (str, bytes))
+            and type.__getattribute__(kind, '__module__') != 'builtins'
+            and any(type.__getattribute__(base, '__module__') == 'numpy'
+                    for base in type.__getattribute__(kind, '__mro__'))):
         import numpy as np
 
         if isinstance(value, np.generic) and value.dtype.kind in 'biufcMm':

@@ -95,8 +95,11 @@ both cover 175 function descriptions with `items.type` on every top-level `array
 or `tuple` parameter. The checker accesses `items.type` when it checks a supplied
 parameter of either type, matching the upstream Python checker. If that field is
 missing at that access, the grader emits `infra_error` with `status_reason`
-`missing_array_items` and type `task_data_error:missing_array_items`.
-Unadvertised names remain unmatchable. In parallel categories, the checker
+`missing_array_items` and type `task_data_error:missing_array_items`. This schema
+defect stops an unattended `bench run` so it can be investigated. The shipped
+100-task subset has no affected tasks.
+Unadvertised names remain unmatchable; the `multiple` checker reports
+`multiple_function_checker:wrong_count` first when the count differs. In parallel categories, the checker
 reports `parallel_function_checker_no_order:cannot_find_match` for an unmatched
 call at the expected count, and `parallel_function_checker_no_order:wrong_count`
 when the count differs.
