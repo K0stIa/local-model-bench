@@ -12,7 +12,8 @@ from pathlib import Path
 import random
 import re
 import signal
-from statistics import median
+from random import Random
+from statistics import median, stdev
 import sys
 from tempfile import TemporaryDirectory
 
@@ -765,6 +766,61 @@ def bfcl_protocol(group):
     return protocols.pop()
 
 
+def seed_summary(attempts):
+    """Reconstruct the default report estimator from validated trace identities."""
+    counts = defaultdict(Counter)
+    passes = defaultdict(Counter)
+    for (task, _, seed), attempt in attempts.items():
+        if attempt.status not in EXCLUDED_STATUSES:
+            counts[seed][task] += 1
+            passes[seed][task] += attempt.functional
+
+    def mean(values):
+        return math.fsum(values) / len(values)
+
+    tasks = sorted(set().union(*(counter.keys() for counter in counts.values())))
+    seed_rates = [{task: passes[seed][task] / n for task, n in counts[seed].items()}
+                  for seed in sorted(counts)]
+    rates = [mean(list(rates.values())) for rates in seed_rates]
+    requested = 2000
+    estimates = []
+    if tasks:
+        rng = Random(0)
+        complete = all(len(rates) == len(tasks) for rates in seed_rates)
+        if complete:
+            cluster_means = {task: mean([rates[task] for rates in seed_rates]) for task in tasks}
+        for _ in range(requested):
+            draw = rng.choices(tasks, k=len(tasks))
+            if complete:
+                estimates.append(mean([cluster_means[task] for task in draw]))
+            else:
+                covered = [[rates[task] for task in draw if task in rates] for rates in seed_rates]
+                estimates.append(mean([mean(values) for values in covered if values]))
+    interval = None
+    if estimates:
+        # Inclusive percentile: interpolate at (B - 1) * p, using integer weights.
+        estimates.sort()
+        interval = []
+        for numerator in (1, 39):
+            index, remainder = divmod((len(estimates) - 1) * numerator, 40)
+            interval.append((estimates[index] * (40 - remainder)
+                             + estimates[index + 1] * remainder) / 40)
+    return {
+        "per_seed": [dict(sampling_seed=seed, pass_at_1=rate, n_tasks=len(counts[seed]))
+                     for seed, rate in zip(sorted(counts), rates)],
+        "mean": mean(rates) if rates else None,
+        "seed_sd": stdev(rates) if len(rates) > 1 else None,
+        "seed_range": [min(rates), max(rates)] if len(rates) > 1 else None,
+        "n_tasks": len(tasks),
+        "n_seeds": len(rates),
+        "bootstrap_ci": interval,
+        "bootstrap_draws_requested": requested,
+        "bootstrap_draws_used": len(estimates),
+        "bootstrap_ci_unavailable_reason": None if tasks else "no retained tasks",
+        "method": "95% task-cluster percentile bootstrap; seed spread is model noise",
+    }
+
+
 def compare_publication(published, metrics, groups, diffs, warnings):
     sections = {"tokens", "time"}
     optional = set(SUM_FIELDS) | RESPONSE_MEDIANS | {"failed_task_ids", "failed_task_statuses"}
@@ -777,8 +833,12 @@ def compare_publication(published, metrics, groups, diffs, warnings):
         for key in sorted(required | (optional & published.keys())):
             compare(f"{path}.{key}", published.get(key, MISSING), actual.get(key, MISSING), diffs)
         compare_verdict_details(path, published, actual, diffs, require_truncated=True)
-        compare_efficiency(path, published, groups[model, suite].attempts.values(), diffs, warnings)
-        check_unverified(path, published, required | optional | OPTIONAL_VERDICTS | sections, diffs, warnings)
+        attempts = groups[model, suite].attempts
+        compare_efficiency(path, published, attempts.values(), diffs, warnings)
+        if "seed_summary" in published:
+            compare(f"{path}.seed_summary", published["seed_summary"], seed_summary(attempts), diffs)
+        check_unverified(path, published, required | optional | OPTIONAL_VERDICTS | sections | {"seed_summary"},
+                         diffs, warnings)
         return
 
     compare("full_attempts", published.get("full_attempts", MISSING),
