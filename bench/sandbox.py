@@ -36,6 +36,7 @@ class _CandidateCapture:
         for index, field in enumerate(fields):
             ended = index < len(fields) - 1
             if not self.noise:
+                # A malformed chunk can buffer up to 128 MiB before reclassification as noise hits the 1 MiB cap.
                 offset = max(0, len(self.prefix) - len(self.pending))
                 self.pending.extend(field)
                 if (not self.pending.startswith(self.prefix[:len(self.pending)])

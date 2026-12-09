@@ -207,7 +207,8 @@ def prepare_cache(directory):
         raise PermissionError(f'{directory}: cache directory has no owner write permission')
 
 
-def _reference_outputs(row, serialized_inputs, count, key, directory):
+def _reference_outputs(row, serialized_inputs, count, key, directory, *, require_persistence=False):
+    """Allow grading to use a validated in-memory reference if persistence fails."""
     path = directory / f'{key}.ref'
     try:
         payload = _read_cache(path, key)
@@ -222,16 +223,18 @@ def _reference_outputs(row, serialized_inputs, count, key, directory):
             if failure is None:
                 try:
                     _write_cache(path, key, payload)
-                except OSError:
-                    # The validated payload is still usable for this attempt.
-                    pass
+                    if require_persistence and _read_cache(path, key) != payload:
+                        raise OSError('cache entry is missing, invalid, or differs from the generated payload')
+                except OSError as error:
+                    if require_persistence:
+                        _, failure = _reference_failure('reference_not_ready', detail=f'{path}: {error}')
             return payload, failure, False
     except (OSError, RuntimeError) as error:
         _, failure = _reference_failure('reference_not_ready', detail=str(error))
         return None, failure, False
 
 
-def _task_reference(task, inputs, serialized_inputs, directory):
+def _task_reference(task, inputs, serialized_inputs, directory, *, require_persistence=False):
     key = None
     try:
         prepare_cache(directory)
@@ -241,6 +244,7 @@ def _task_reference(task, inputs, serialized_inputs, directory):
         return key, None, failure, False
     payload, failure, cached = _reference_outputs(
         task['source'], serialized_inputs, len(inputs), key, directory,
+        require_persistence=require_persistence,
     )
     return key, payload, failure, cached
 
@@ -250,7 +254,9 @@ def warm_reference(task, directory):
     if row['entry_point'] == 'find_zero':
         return 'no reference needed', None
     inputs = row['base_input'] + row['plus_input']
-    _, _, failure, cached = _task_reference(task, inputs, reference_values.encode(inputs), directory)
+    _, _, failure, cached = _task_reference(
+        task, inputs, reference_values.encode(inputs), directory, require_persistence=True,
+    )
     if failure is not None:
         return 'failed', failure
     return ('already cached' if cached else 'generated'), None

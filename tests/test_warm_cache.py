@@ -78,6 +78,36 @@ class WarmCacheTests(unittest.TestCase):
             self.assertEqual(judge.call_count, 2)
         self.assertEqual(generate.call_count, 2)
 
+    def test_cache_write_oserror_reports_failed_task_path_and_os_error(self):
+        payload = gzip.compress(b'2\n3\n', mtime=0)
+        with (patch.object(humanevalplus, '_cache_key', return_value='fixture'),
+              patch.object(humanevalplus, '_generate_reference', return_value=(payload, None)),
+              patch.object(humanevalplus, '_write_cache', side_effect=OSError('disk full'))):
+            code, stdout, _ = self.invoke('--limit', '1', '--cache-dir', str(self.directory))
+        self.assertEqual(code, 1)
+        selected, = select_tasks(self.tasks, 1, 42)
+        self.assertIn(f"{selected['id']}: failed", stdout)
+        self.assertIn(f"{self.directory / 'fixture.ref'}: disk full", stdout)
+        self.assertIn('generated=0, already cached=0, failed=1', stdout)
+        self.assertFalse((self.directory / 'fixture.ref').exists())
+
+    def test_warm_cache_rejects_missing_corrupt_or_unreadable_readback(self):
+        payload = gzip.compress(b'2\n3\n', mtime=0)
+        for readback, message in (
+            (None, 'missing, invalid, or differs'),
+            (b'other payload', 'missing, invalid, or differs'),
+            (PermissionError('read denied'), 'read denied'),
+        ):
+            with (self.subTest(readback=readback),
+                  patch.object(humanevalplus, '_cache_key', return_value='fixture'),
+                  patch.object(humanevalplus, '_generate_reference', return_value=(payload, None)),
+                  patch.object(humanevalplus, '_read_cache', side_effect=[None, None, readback])):
+                code, stdout, _ = self.invoke('--limit', '1', '--cache-dir', str(self.directory))
+                self.assertEqual(code, 1)
+                self.assertIn(str(self.directory / 'fixture.ref'), stdout)
+                self.assertIn(message, stdout)
+                self.assertIn('generated=0, already cached=0, failed=1', stdout)
+
     @unittest.skipIf(os.geteuid() == 0, 'requires a non-root user')
     def test_unwritable_directory_fails_before_reference_work(self):
         self.directory.mkdir(parents=True, mode=0o500)

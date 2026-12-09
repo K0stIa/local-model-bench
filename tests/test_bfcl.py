@@ -86,6 +86,8 @@ class BFCLTests(unittest.TestCase):
                 self.assertEqual(score['status'], 'wrong_answer')
                 self.assertFalse(score['functional_pass'])
                 self.assertEqual(score['official_ast_error']['type'], label)
+                if names == ['f.original']:
+                    self.assertFalse(score['adapted_pass'])
 
     def test_missing_array_items_is_explicit_task_data_failure(self):
         for schema in ({'type': 'array'}, {'type': 'tuple'},
