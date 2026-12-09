@@ -210,10 +210,15 @@ without retained tasks. Secondary seeds, pooled analyses, and a primary-seed
 retest excluding ambiguous outcomes are sensitivity rows only. Use
 `--primary-seed` to select the predesignated seed; the default matches
 `bench compare`. Use `--family-size N` to check the planned unordered pair
-count (mismatch exits with status 2). This sanity check uses only the number
-of supplied files. It does not enforce model membership or detect a model
-missing from both the plan and the supplied files. When omitted, the command
-notes the implicit size on stderr. Run files are displayed by basename, with
+count (mismatch exits with status 2). This checks only the number of supplied
+files. A missing planned model shrinks the Holm family and can make adjusted
+p-values anti-conservative. Always supply every planned model. For a model
+with no usable run, supply its manifest in a JSONL file with no retained
+attempts so that its pairs are shown as **not evaluable** and contribute p = 1,
+retaining the planned family size as required above. A manifest that plans
+attempts without recording outcomes or an inspection stop scores those
+attempts as failures under the regular scoring rules. When `--family-size` is omitted, the command notes
+the implicit size on stderr. Run files are displayed by basename, with
 numbered suffixes to distinguish duplicates. Markdown and JSON record the size and its source
 (`family_size` and `family_size_source` in JSON). JSON identifies pair members
 as `model_a` and `model_b`; `b` and `c` are discordant counts.
@@ -223,17 +228,27 @@ seed t intervals that agree with the claim-seed direction when applicable.
 Endpoints that touch overlap. A direction conflict is shown as a not-established
 verdict with `seed_interval_direction_conflict` in JSON. With fewer
 than three retained shared seeds or zero observed seed variance, the arrow
-depends on McNemar alone. Matched repeats use the same strict majority vote
-as `bench compare`. For a single seed with repeats, the Pass@1 column shows
-a majority-vote task pass rate: one strict majority outcome per retained task.
-This can differ from `bench report`'s pooled pass@1 across attempts. Multiple
-seeds use the descriptive bootstrap estimator above. Both matrix estimators use the comparison attempt rules:
-infra errors are excluded, and time-budget and unrecorded failures are counted
-and shown under the table.
+depends on McNemar alone. McNemar tests paired task outcomes on the claim
+seed using the same strict majority vote as `bench compare`.
+
+The Pass@1 point estimator is the same in all cases: average the retained
+pass fractions across tasks on each seed, then weight seeds equally. The
+95% interval uses the Wilson score formula for a single seed with one
+attempt per task. Otherwise it uses a task-cluster percentile bootstrap
+(2,000 draws, RNG seed 0). Tasks are the resampling unit because repeats
+of a task are correlated and attempt-level intervals can be too narrow.
+On a single seed the point estimate equals `bench report`'s pooled pass@1
+when every task has the same number of retained attempts, and can differ
+when those counts are unequal. With multiple seeds, equality with a pooled
+rate also requires equal weighting across seeds. These comparisons assume
+identical scored attempts: the matrix excludes infrastructure errors and
+counts time-budget and unrecorded failures, shown under the table.
 
 **Difference not established** means a claim condition failed. A tie group
 collects mutually unestablished comparisons with the same established claim
-relationships. Every model has a standing, and incomplete claims carry a
+relationships. Connected groups with missing links are shown as partial ties
+(`partial_ties` in JSON) with the linked pairs listed. Every model has a standing,
+and incomplete claims carry a
 warning on the arrow. Pairs without retained tasks are **not evaluable**.
 The MDE estimates the gap required for 80% power in one unadjusted test,
 given the pair's retained n and an assumed discordance. The observed-discordance

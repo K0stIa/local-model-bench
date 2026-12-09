@@ -1,5 +1,6 @@
 """Build a publication matrix without changing the legacy report or compare output."""
 
+from collections import Counter
 from dataclasses import asdict, replace
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
@@ -43,8 +44,12 @@ def _mde_pp(n, discordance):
 
 
 def model_summary(run):
-    """Use a task-level Wilson count, or the existing multi-seed estimator."""
-    if len(run.seeds) > 1:
+    """Average task pass fractions within seeds, then weight seeds equally."""
+    multi_seed = len(run.seeds) > 1
+    counts = Counter((task, seed) for task, seed, _ in run.attempts)
+    if multi_seed or any(count > 1 for count in counts.values()):
+        method = ('95% task-cluster bootstrap (seed-averaged mean per-task pass fraction, pass@1)'
+                  if multi_seed else '95% task-cluster bootstrap, mean per-task pass fraction (pass@1)')
         summary = summarize_seeds(
             dict(type='result', task=task, sampling_seed=seed, repeat=repeat,
                  score=dict(functional_pass=outcome, status='pass' if outcome else 'fail'))
@@ -53,18 +58,12 @@ def model_summary(run):
         interval = summary['bootstrap_ci']
         return dict(pass_at_1=summary['mean'], n=summary['n_tasks'],
                     ci=list(interval) if interval is not None else None,
-                    method='95% task-cluster bootstrap (seed-averaged)')
-    tasks = {}
-    for (task, _, _), outcome in run.attempts.items():
-        if outcome is not None:
-            tasks.setdefault(task, []).append(outcome)
-    n = len(tasks)
-    passes = sum(2 * sum(values) > len(values) for values in tasks.values())
-    method = '95% Wilson'
-    if any(repeat > 0 for _, _, repeat in run.attempts):
-        method += ', majority-vote task pass rate (not pass@1; bench report pools attempts)'
+                    method=method)
+    retained = [outcome for outcome in run.attempts.values() if outcome is not None]
+    n = len(retained)
+    passes = sum(retained)
     return dict(pass_at_1=passes / n if n else None, n=n,
-                ci=wilson_95_bounds(passes, n), method=method)
+                ci=wilson_95_bounds(passes, n), method='95% Wilson (pass@1)')
 
 
 def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit'):
@@ -133,7 +132,7 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit')
     ties = {frozenset((a, b)) for a, entry in standing.items() for b in entry['not_established_vs']
             if set(entry['beats']) == set(standing[b]['beats'])
             and set(entry['loses_to']) == set(standing[b]['loses_to'])}
-    groups = []
+    groups, partial_ties = [], []
     remaining = set(standing)
     while remaining:
         group = {next(model for model in standing if model in remaining)}
@@ -143,13 +142,18 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit')
                 break
             group.update(neighbors)
         remaining.difference_update(group)
-        if len(group) > 1 and all(frozenset(pair) in ties for pair in combinations(group, 2)):
-            groups.append([model for model in standing if model in group])
+        if len(group) > 1:
+            members = [model for model in standing if model in group]
+            links = [[a, b] for a, b in combinations(members, 2) if frozenset((a, b)) in ties]
+            if len(links) == comb(len(members), 2):
+                groups.append(members)
+            else:
+                partial_ties.append(dict(models=members, linked_pairs=links))
     return dict(suite=next((run.suite for run in runs if run.suite), None), models=models,
                 primary_seed=claim[0]['sampling_seed'] if claim else None,
                 family_size=len(claim), family_size_source=family_size_source,
                 pairs=claim, sensitivity=sensitivity, ranking=ranking, standing=list(standing.values()),
-                tie_groups=groups, warnings=comparability_warnings(runs),
+                tie_groups=groups, partial_ties=partial_ties, warnings=comparability_warnings(runs),
                 mde_scenarios=[dict(n=n, mde_pp=[_mde_pp(n, q) for q in SCENARIOS])
                                for n in sorted({row['retained'] for row in claim})])
 
@@ -207,6 +211,11 @@ def markdown_report(data):
             line += f" (underpowered / incomplete: {arrow['dropped']} dropped)"
         lines.append(line)
     lines.extend(f"- Tie group: {', '.join(group)} ({NOT_ESTABLISHED})" for group in data['tie_groups'])
+    for tie in data['partial_ties']:
+        members = ', '.join(tie['models'])
+        links = ', '.join(f'{a}~{b}' for a, b in tie['linked_pairs'])
+        lines.append(f'- Partial tie (not every pair compared as not established): {members} '
+                     f'(linked pairs: {links})')
     lines.extend(['', '### Standing', ''])
     for entry in data['standing']:
         details = [f'{text}: {", ".join(entry[key])}' for key, text in (
@@ -261,7 +270,9 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
         labels.append(Path(label))
     runs = [replace(read_run(path), path=label) for path, label in zip(paths, labels)]
     comparisons = compare_runs(runs, primary_seed, allow_unpaired=True)
-    claim_seed = next(row.sampling_seed for row in comparisons if row.role == 'claim')
+    claim_seed = next((row.sampling_seed for row in comparisons if row.role == 'claim'), None)
+    if claim_seed is None:
+        raise ValueError('no sampling seed found in the supplied runs; cannot select a claim seed')
     sensitivity_runs = [replace(read_run(path, exclude_ambiguous=True), path=label)
                         for path, label in zip(paths, labels)]
     for row in compare_runs(sensitivity_runs, claim_seed, allow_unpaired=True):
@@ -274,7 +285,10 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
         summary = model_summary(run)
         with path.open(encoding='utf-8') as stream:
             rows = (json.loads(line) for line in stream if line.strip())
-            summary['model'] = next((row['model'] for row in rows if 'model' in row), None) or run.path.name
+            first = next(rows, {})
+            name = first['model'] if 'model' in first else next(
+                (row['model'] for row in rows if 'model' in row), None)
+            summary['model'] = name or run.path.name
         summaries.append(summary)
     source = 'implicit' if family_size is None else 'explicit'
     return build_matrix(runs, comparisons, summaries, family_size_source=source)

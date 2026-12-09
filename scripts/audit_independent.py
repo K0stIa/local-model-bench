@@ -830,7 +830,7 @@ def matrix_attempts(path):
         seed = (manifest.get('generation') or {}).get('seed')
         if seed is None:
             seed = (manifest.get('profile') or {}).get('seed')
-        declared = [] if seed is None else [seed]
+        declared = None if seed is None else [seed]
     plan = defaultdict(set)
     for entry in manifest.get('attempts', []):
         plan[entry['task'], entry.get('repeat', 0)].add(entry['seed'])
@@ -846,7 +846,8 @@ def matrix_attempts(path):
         if seed is None:
             seed = (row.get('request') or {}).get('seed', row.get('seed'))
         if seed is None:
-            choices = plan.get((task, repeat)) or declared or [LEGACY_SAMPLING_SEED]
+            choices = plan.get((task, repeat)) or (
+                [LEGACY_SAMPLING_SEED] if declared is None else declared)
             if len(choices) != 1:
                 raise ValueError(f'{path}: result row is missing its sampling seed')
             seed, = choices
@@ -867,7 +868,7 @@ def matrix_attempts(path):
     if 'attempts' in manifest:
         planned = {(task, repeat, seed) for (task, repeat), seeds in plan.items() for seed in seeds}
     else:
-        seeds = declared or {key[2] for key in attempts} or {LEGACY_SAMPLING_SEED}
+        seeds = declared if declared is not None else ({key[2] for key in attempts} or {LEGACY_SAMPLING_SEED})
         planned = set(product(manifest.get('task_ids', []), range(manifest.get('repeat', 1)), seeds))
     missing = planned - attempts.keys()
     attempts.update(dict.fromkeys(missing, None if inspection_stop else False))
@@ -915,6 +916,7 @@ T_975 = (
 def matrix_interval(votes, primary_seed):
     rates = [tuple(sum(side) / len(values) for side in zip(*values))
              for values in votes.values() if values]
+    seeds = [seed for seed, values in votes.items() if values]
     n = len(rates)
     if n < 3:
         status = 'not applicable: fewer than 3 retained shared seeds'
@@ -927,16 +929,16 @@ def matrix_interval(votes, primary_seed):
         for model_rates in zip(*rates):
             sd = stdev(model_rates)
             if not sd:
-                return dict(status='seed variance not observed', higher=None)
+                return dict(seeds=seeds, status='seed variance not observed', higher=None)
             center = math.fsum(model_rates) / n
             radius = T_975[n - 2] * sd / math.sqrt(n)
             bounds.append((center - radius, center + radius))
         a, b = bounds
         for label, gap in (('a', a[0] - b[1]), ('b', b[0] - a[1])):
             if gap > 1e-14:
-                return dict(status='separated', higher=label)
+                return dict(seeds=seeds, status='separated', higher=label)
         status = 'overlap'
-    return dict(status=status, higher=None)
+    return dict(seeds=seeds, status=status, higher=None)
 
 
 def audit_matrix(paths, primary_seed=None):
@@ -950,7 +952,8 @@ def audit_matrix(paths, primary_seed=None):
         if first is not None:
             first_seeds.add(first)
         runs.append((attempts, unrun))
-        if len({key[2] for key in attempts}) > 1:
+        counts = Counter((task, seed) for task, _, seed in attempts)
+        if len({seed for _, _, seed in attempts}) > 1 or any(n > 1 for n in counts.values()):
             summary = seed_summary({
                 key: Attempt({}, str(path), outcome, outcome, 'pass' if outcome else 'fail', False, {})
                 for key, outcome in attempts.items() if outcome is not None
@@ -959,12 +962,9 @@ def audit_matrix(paths, primary_seed=None):
             models.append(dict(id=f'M{i}', pass_at_1=summary['mean'], n=summary['n_tasks'],
                                ci=list(interval) if interval is not None else None))
         else:
-            votes = defaultdict(list)
-            for (task, _, _), outcome in attempts.items():
-                if outcome is not None:
-                    votes[task].append(outcome)
-            n = len(votes)
-            passes = sum(sum(values) > len(values) / 2 for values in votes.values())
+            retained = [outcome for outcome in attempts.values() if outcome is not None]
+            n = len(retained)
+            passes = sum(retained)
             interval = wilson_95(passes, n)
             models.append(dict(id=f'M{i}', pass_at_1=passes / n if n else None, n=n,
                                ci=list(interval) if interval is not None else None))
@@ -1027,7 +1027,7 @@ def audit_matrix(paths, primary_seed=None):
     neighbors = {model: {other for other in entry['not_established_vs']
                          if wins_losses[model] == wins_losses[other]}
                  for model, entry in standing.items()}
-    ties, seen = [], set()
+    ties, partial_ties, seen = [], [], set()
     for model in standing:
         if model in seen:
             continue
@@ -1038,11 +1038,15 @@ def audit_matrix(paths, primary_seed=None):
             component.update(new)
             frontier.extend(new)
         seen.update(component)
-        if len(component) > 1 and all(len(neighbors[member]) == len(component) - 1
-                                      for member in component):
-            ties.append([member for member in standing if member in component])
+        if len(component) > 1:
+            members = [member for member in standing if member in component]
+            if all(len(neighbors[member]) == len(component) - 1 for member in component):
+                ties.append(members)
+            else:
+                links = [[a, b] for a, b in combinations(members, 2) if b in neighbors[a]]
+                partial_ties.append(dict(models=members, linked_pairs=links))
     return dict(models=models, primary_seed=primary_seed, pairs=pairs, ranking=ranking,
-                standing=list(standing.values()), tie_groups=ties)
+                standing=list(standing.values()), tie_groups=ties, partial_ties=partial_ties)
 
 
 def matrix_discrepancies(published, actual):
