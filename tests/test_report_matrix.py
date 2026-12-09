@@ -1,3 +1,4 @@
+from fractions import Fraction
 import inspect
 import json
 import os
@@ -212,7 +213,7 @@ class ReportMatrixTest(unittest.TestCase):
     def test_outlier_claim_seed_cannot_reverse_separated_intervals(self):
         left = {42: [True] * 45 + [False] * 55, **{s: [True] * 100 for s in range(43, 47)}}
         right = {42: [True] * 55 + [False] * 45, **{s: [False] * 100 for s in range(43, 47)}}
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             data = self.assert_auditor_agrees(write_runs(directory, make_runs(left, right)))
         row = data['pairs'][0]
         self.assertEqual((row['b'], row['c'], row['delta_pp']), (0, 10, -10))
@@ -255,7 +256,7 @@ class ReportMatrixTest(unittest.TestCase):
             ((20, 19, 18), (1, 2, 3), 'separated', 'significant'),
             ((20, 2, 18), (1, 19, 3), 'overlap', 'not established'),
         ]:
-            with self.subTest(status=status), TemporaryDirectory(dir='.') as directory:
+            with self.subTest(status=status), TemporaryDirectory() as directory:
                 data = self.assert_auditor_agrees(write_runs(directory, make_runs(scores(*left), scores(*right))))
                 self.assertEqual(data['pairs'][0]['verdict'], verdict)
                 text = self.assert_rendering(data)
@@ -295,11 +296,11 @@ class ReportMatrixTest(unittest.TestCase):
             None if (mde := minimum_detectable_effect(40, q)) is None else 100 * mde
             for q in (0.1, 0.2, 0.3)])
         self.assertEqual(data['pairs'][0]['discordance'], 1)
-        self.assertIn('observed gap 0 pp is below the MDE', self.assert_rendering(data))
+        self.assertIn('observed gap 0 pp is below the Holm-level MDE', self.assert_rendering(data))
         for mde, expected in [(10, False), (9, False), (11, True)]:
             with patch('bench.report_matrix._mde_pp', return_value=mde):
                 boundary = matrix(make_runs({42: [True] + [False] * 9}, {42: [False] * 10}))
-                self.assertEqual('is below the MDE' in self.assert_rendering(boundary), expected)
+                self.assertEqual('is below the Holm-level MDE' in self.assert_rendering(boundary), expected)
         for left, right, discordance in [([False] * 4, [False] * 4, '0'),
                                          ([True] * 4, [False] * 4, '1')]:
             with self.subTest(discordance=discordance):
@@ -307,9 +308,41 @@ class ReportMatrixTest(unittest.TestCase):
                 self.assertTrue(unreachable['pairs'][0]['mde_unreachable'])
                 self.assertTrue(unreachable['pairs'][0]['gap_below_mde'])
                 text = self.assert_rendering(unreachable)
-                self.assertIn(f'| M1 | M2 | 4 | {discordance} | unreachable |', text)
-                self.assertIn('MDE is unreachable at the observed discordance', text)
+                self.assertIn(f'| M1 | M2 | 4 | {discordance} | unreachable | unreachable |', text)
+                self.assertIn('Holm-level MDE is unreachable at the observed discordance', text)
                 self.assertIn('NOT evidence of equality', text)
+
+    def test_gap_between_unadjusted_and_holm_mde_gets_note(self):
+        left = [True] * 29 + [False] * 11
+        right = [not outcome for outcome in left]
+        runs = make_runs({42: left}, *({42: right},) * 5)
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, runs)
+            data = self.assert_auditor_agrees(paths)
+            independent = audit_matrix(paths)
+        row = data['pairs'][0]
+        self.assertEqual(data['family_size'], 15)
+        self.assertEqual(row['verdict'], 'not established')
+        expected = 100 * minimum_detectable_effect(40, 1, alpha=Fraction(1, 300))
+        self.assertEqual(row['observed_mde_holm_pp'], expected)
+        self.assertFalse(row['mde_holm_unreachable'])
+        self.assertNotIn('observed_mde_holm_pp', independent['pairs'][0])
+        self.assertLess(row['observed_mde_pp'], row['delta_pp'])
+        self.assertLess(row['delta_pp'], expected)
+        note = next(line for line in self.assert_rendering(data).splitlines() if line.startswith('- M1 / M2:'))
+        self.assertIn(f"unadjusted MDE: {_number(row['observed_mde_pp'])} pp", note)
+        self.assertIn(f'Holm-level MDE: {_number(expected)} pp', note)
+        self.assertIn('NOT evidence of equality', note)
+
+    def test_holm_mde_unreachable_when_unadjusted_is_reachable(self):
+        data = matrix(make_runs({42: [True] * 6}, {42: [False] * 6}, {42: [False] * 6}))
+        row = data['pairs'][0]
+        self.assertAlmostEqual(row['observed_mde_pp'], 92.7)
+        self.assertIsNone(row['observed_mde_holm_pp'])
+        self.assertTrue(row['mde_holm_unreachable'])
+        text = self.assert_rendering(data)
+        self.assertIn('| M1 | M2 | 6 | 1 | 92.7 | unreachable |', text)
+        self.assertIn('unadjusted MDE: 92.7 pp; Holm-level MDE: unreachable', text)
 
     def test_significant_gap_below_mde_has_no_note(self):
         data = matrix(make_runs({42: [True] * 24 + [False] * 140},
@@ -336,7 +369,7 @@ class ReportMatrixTest(unittest.TestCase):
     def test_non_clique_partial_tie_links_and_all_standings(self):
         runs = make_runs({42: [True]}, {42: [True, True]}, {42: [True]})
         runs[2].attempts['1', 42, 0] = runs[2].attempts.pop(('0', 42, 0))
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             data = self.assert_auditor_agrees(write_runs(directory, runs))
         self.assertEqual([pair['verdict'] for pair in data['pairs']],
                          ['not established', 'not evaluable', 'not established'])
@@ -371,7 +404,7 @@ class ReportMatrixTest(unittest.TestCase):
         paths = sorted(FIXTURES.glob('*/full-assist-mini.jsonl'))
         bench = [sys.executable, '-B', '-m', 'bench']
         audit = [sys.executable, '-B', 'scripts/audit_independent.py', '--matrix', *paths]
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             report = Path(directory) / 'report.json'
             report.write_bytes(subprocess.check_output(bench + ['report-matrix', *paths, '--format', 'json']))
             result = subprocess.run(audit + ['--report-json', report], capture_output=True, text=True)
@@ -406,7 +439,7 @@ class ReportMatrixTest(unittest.TestCase):
         rows = [manifest, dict(type='result', task='fallback', error=None, score=dict(functional_pass=True)),
                 dict(type='result', task='seen', sampling_seed=None, seed=42, score=dict(functional_pass=True)),
                 dict(type='stop', reason='error_requires_inspection')]
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             paths = [Path(directory) / f'{i}.jsonl' for i in range(2)]
             for path in paths:
                 path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
@@ -424,7 +457,7 @@ class ReportMatrixTest(unittest.TestCase):
                 self.assertEqual(matrix_attempts(paths[0])[0], {('fallback', 0, expected): True})
 
     def test_auditor_seed_fallbacks_and_interval_cap(self):
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             for seed, expected in ((42, 42), (12, 9)):
                 paths = write_runs(directory, make_runs({9: [True]}, {seed: [False]}))
                 self.assertEqual(self.assert_auditor_agrees(paths)['primary_seed'], expected)
@@ -436,7 +469,7 @@ class ReportMatrixTest(unittest.TestCase):
 
     def test_declared_seed_without_result_rows_agrees_with_auditor(self):
         for stop in ('time_budget', 'error_requires_inspection', None):
-            with self.subTest(stop=stop), TemporaryDirectory(dir='.') as directory:
+            with self.subTest(stop=stop), TemporaryDirectory() as directory:
                 paths = write_runs(directory, make_runs(*({42: [True] * 8, 43: [True] * 8},) * 2))
                 for path in paths:
                     rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -455,16 +488,45 @@ class ReportMatrixTest(unittest.TestCase):
                 for model in data['models']:
                     self.assertEqual(model['pass_at_1'], 1 if excluded else 2 / 3)
 
-    def test_explicit_empty_seed_list_does_not_create_planned_attempts(self):
-        with TemporaryDirectory(dir='.') as directory:
-            paths = write_runs(directory, make_runs({42: [True]}, {}))
-            paths[1].write_text(json.dumps(dict(type='manifest', model='empty',
-                                               task_ids=['0'], sampling_seeds=[])) + '\n')
-            data = self.assert_auditor_agrees(paths)
-        self.assertEqual(data['family_size'], 1)
-        self.assertIsNone(data['models'][1]['pass_at_1'])
-        self.assertEqual(data['pairs'][0]['verdict'], 'not evaluable')
-        self.assertEqual(data['pairs'][0]['p_holm'], 1)
+    def test_unrun_manifest_forms_and_missing_results_fail_trap(self):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs({42: [True] * 8}, {42: [False] * 8}, {}))
+            for seeds, stop, expected_rate in (([], None, None),
+                                               ([42], 'error_requires_inspection', None),
+                                               ([42], None, 0.0)):
+                with self.subTest(seeds=seeds, stop=stop):
+                    rows = [dict(type='manifest', suite='assist-mini', task_ids=list(map(str, range(8))),
+                                 sampling_seeds=seeds)]
+                    if stop:
+                        rows.append(dict(type='stop', reason=stop))
+                    paths[2].write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                    data = self.assert_auditor_agrees(paths)
+                    self.assertEqual(data['family_size'], 3)
+                    self.assertEqual(data['models'][2]['pass_at_1'], expected_rate)
+                    involving_unrun = data['pairs'][1:]
+                    arrows = [arrow for arrow in data['ranking'] if 'M3' in (arrow['winner'], arrow['loser'])]
+                    if expected_rate is None:
+                        self.assertEqual([row['verdict'] for row in involving_unrun], ['not evaluable'] * 2)
+                        self.assertEqual([row['p_holm'] for row in involving_unrun], [1, 1])
+                        self.assertEqual(arrows, [])
+                    else:
+                        self.assertEqual([row['retained'] for row in involving_unrun], [8, 8])
+                        self.assertEqual([row['verdict'] for row in involving_unrun],
+                                         ['significant', 'not established'])
+                        self.assertEqual([(arrow['winner'], arrow['loser']) for arrow in arrows], [('M1', 'M3')])
+
+    def test_seed_interval_uses_strict_majority_of_two_repeats(self):
+        # Each model has one task: FF, TF, TF across seeds. Strict majority gives
+        # rates (0, 0, 0) and no seed variance; pooled rates (0, 1/2, 1/2) overlap.
+        runs = make_runs(*({42: [False], 43: [True], 44: [True]},) * 2)
+        for run in runs:
+            run.attempts.update({('0', seed, 1): False for seed in (42, 43, 44)})
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, runs)
+            for data in (load_matrix(paths), audit_matrix(paths)):
+                interval = data['pairs'][0]['seed_interval']
+                self.assertEqual(interval['seeds'], [42, 43, 44])
+                self.assertEqual(interval['status'], 'seed variance not observed')
 
     def test_auditor_on_existing_raw_fixture(self):
         for suite in ('assist-mini', 'bfcl', 'humanevalplus'):
@@ -484,7 +546,7 @@ class ReportMatrixTest(unittest.TestCase):
 
     def test_single_seed_pass_at_one_labels_and_pooled_cli_comparison(self):
         for equal in (True, False):
-            with self.subTest(equal_attempt_counts=equal), TemporaryDirectory(dir='.') as directory:
+            with self.subTest(equal_attempt_counts=equal), TemporaryDirectory() as directory:
                 runs = make_runs({42: [True, True, False, True]}, {42: [False, True, False, True]})
                 repeats = {('1', 42, 1): False}
                 if equal:
@@ -545,15 +607,29 @@ class ReportMatrixTest(unittest.TestCase):
         self.assertIn('- M2: 1 unrecorded; scored FAIL in pass@1.', text)
 
     def test_auditor_and_manual_three_pair_binomial_values(self):
-        with TemporaryDirectory() as directory:
-            paths = write_runs(directory, make_runs({42: [True] * 10},
-                                                    {42: [False] * 10},
-                                                    {42: [True] * 3 + [False] * 7}))
-            data = self.assert_auditor_agrees(paths)
-        # 2 * C(d,0) / 2**d for d=10, 7, 3 respectively; Holm multiplies by 3, 2, 1.
-        expected = [(10, 0, 2/1024, 6/1024), (7, 0, 2/128, 4/128), (0, 3, 2/8, 2/8)]
-        for row, values in zip(data['pairs'], expected, strict=True):
-            self.assertEqual(tuple(row[key] for key in ('b', 'c', 'p', 'p_holm')), values)
+        # First family: AB has p=2/128, AC has p=2*(1+10)/1024, BC has
+        # p=min(1, 2*(1+3)/8)=1. Holm starts at 3*2/128=0.046875,
+        # carries it over 2*22/1024=0.04296875, then ends at 1*1=1.
+        a = [True] * 9 + [False]
+        b = [False] * 7 + [True] * 2 + [False]
+        c = [False] * 9 + [True]
+        # Second family: AB and AC both have p=2*(1+10+45)/1024=0.109375.
+        # Holm starts at 3*0.109375=0.328125, carries it over 2*0.109375,
+        # then ends at 1*1=1 for BC (no discordances).
+        left = [True] * 8 + [False] * 2
+        right = [False] * 8 + [True] * 2
+        # Third family: all pairs have no discordances (p=1). Holm caps
+        # 3*1 and 2*1 at 1 and ends at 1*1=1.
+        for models, expected in [
+            ((a, b, c), [(7, 0, 0.015625, 0.046875), (9, 1, 0.021484375, 0.046875), (2, 1, 1, 1)]),
+            ((left, right, right), [(8, 2, 0.109375, 0.328125), (8, 2, 0.109375, 0.328125), (0, 0, 1, 1)]),
+            ((left, left, left), [(0, 0, 1, 1), (0, 0, 1, 1), (0, 0, 1, 1)]),
+        ]:
+            with self.subTest(expected=expected), TemporaryDirectory() as directory:
+                paths = write_runs(directory, make_runs(*({42: model} for model in models)))
+                for data in (load_matrix(paths), audit_matrix(paths)):
+                    actual = [tuple(row[key] for key in ('b', 'c', 'p', 'p_holm')) for row in data['pairs']]
+                    self.assertEqual(actual, expected)
 
     def test_legacy_cli_byte_goldens_from_origin_main(self):
         root = Path(__file__).resolve().parents[1]
@@ -611,8 +687,9 @@ class ReportMatrixTest(unittest.TestCase):
         line, = [line for line in text.splitlines() if line.startswith(prefix)]
         self.assertTrue(line.endswith(f" | {row['seed_interval']['status']} |"))
         mde = 'unreachable' if row['mde_unreachable'] else _number(row['observed_mde_pp'])
+        holm = 'unreachable' if row['mde_holm_unreachable'] else _number(row['observed_mde_holm_pp'])
         self.assertIn('| ' + ' | '.join([*ids, _number(row['retained']),
-                                         _number(row['discordance']), mde]) + ' |', text)
+                                         _number(row['discordance']), mde, holm]) + ' |', text)
 
     def test_cli_family_size_explicit_implicit_and_mismatch(self):
         paths = sorted(FIXTURES.glob('*/full-assist-mini.jsonl'))
@@ -630,6 +707,19 @@ class ReportMatrixTest(unittest.TestCase):
                     b'note: Holm family size is 1 (implicit, from the supplied files); '
                     b'use --family-size to check the planned size\n' if not flags else b''))
 
+    def test_path_like_model_names_publish_only_basename(self):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs({42: [True]}, {42: [False]}))
+            for path, name in zip(paths, ('private-dir/model-a.gguf', r'private-dir\model-b.gguf')):
+                manifest, *results = path.read_text().splitlines()
+                path.write_text('\n'.join([json.dumps(dict(json.loads(manifest), model=name)), *results]) + '\n')
+            data = load_matrix(paths)
+        self.assertEqual([model['model'] for model in data['models']], ['model-a.gguf', 'model-b.gguf'])
+        text = self.assert_rendering(data)
+        self.assertIn('| M1 | model-a.gguf |', text)
+        self.assertIn('| M2 | model-b.gguf |', text)
+        self.assertNotIn('private-dir', text)
+
     def test_model_name_scan_stops_at_first_model_key(self):
         runs = make_runs({42: [True]}, {42: [False]})
         with TemporaryDirectory() as directory:
@@ -642,7 +732,7 @@ class ReportMatrixTest(unittest.TestCase):
         self.assertEqual([model['model'] for model in data['models']], ['first', 'fallback'])
 
     def test_cli_without_claim_seed_exits_two_without_traceback(self):
-        with TemporaryDirectory(dir='.') as directory:
+        with TemporaryDirectory() as directory:
             paths = write_runs(directory, make_runs({}, {}))
             result = subprocess.run([sys.executable, '-B', '-m', 'bench', 'report-matrix', *paths],
                                     capture_output=True, text=True)

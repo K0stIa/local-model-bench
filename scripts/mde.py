@@ -44,21 +44,21 @@ def _binomial_pmf(n: int, p: float) -> list[float]:
 
 
 @cache
-def _rejection_cutoff(discordant: int) -> int:
+def _rejection_cutoff(discordant: int, *, alpha: Fraction = ALPHA) -> int:
     """Return the largest count in the lower rejection tail, or -1."""
     coefficient = 1
     cumulative = 0
     for k in range(discordant // 2 + 1):
         cumulative += coefficient
         # Compare twice the Binomial(discordant, 0.5) tail to alpha exactly.
-        if 2 * cumulative * ALPHA.denominator >= (1 << discordant) * ALPHA.numerator:
+        if 2 * cumulative * alpha.denominator >= (1 << discordant) * alpha.numerator:
             return k - 1
         coefficient = coefficient * (discordant - k) // (k + 1)
     raise AssertionError('The lower tail reaches at least 0.5 at the median')
 
 
-def _conditional_power(discordant: int, win_probability: float) -> float:
-    cutoff = _rejection_cutoff(discordant)
+def _conditional_power(discordant: int, win_probability: float, *, alpha: Fraction = ALPHA) -> float:
+    cutoff = _rejection_cutoff(discordant, alpha=alpha)
     if cutoff < 0:
         return 0.0
     masses = _binomial_pmf(discordant, win_probability)
@@ -73,25 +73,25 @@ def _win_probability(discordance: float, gap: float) -> float:
     return (1 + gap / discordance) / 2
 
 
-def exact_power(n: int, discordance: float, gap: float) -> float:
+def exact_power(n: int, discordance: float, gap: float, *, alpha: Fraction = ALPHA) -> float:
     """Compute the rejection probability, including under the null (gap=0)."""
     if n < 1:
         raise ValueError('n must be positive')
     win_probability = _win_probability(discordance, gap)
-    conditional = [_conditional_power(d, win_probability) for d in range(n + 1)]
+    conditional = [_conditional_power(d, win_probability, alpha=alpha) for d in range(n + 1)]
     return sumprod(_binomial_pmf(n, discordance), conditional)
 
 
-def minimum_detectable_effect(n: int, discordance: float) -> float | None:
+def minimum_detectable_effect(n: int, discordance: float, *, alpha: Fraction = ALPHA) -> float | None:
     """Return the smallest gap on a 0.01 pp grid with 80% power, capped at q."""
-    if exact_power(n, discordance, discordance) < TARGET_POWER:
+    if exact_power(n, discordance, discordance, alpha=alpha) < TARGET_POWER:
         return None
 
     # For a fixed n and discordance, power increases with the absolute gap.
     low, high = 0, ceil(discordance * 10_000)
     while high - low > 1:
         middle = (low + high) // 2
-        if exact_power(n, discordance, middle / 10_000) >= TARGET_POWER:
+        if exact_power(n, discordance, middle / 10_000, alpha=alpha) >= TARGET_POWER:
             high = middle
         else:
             low = middle

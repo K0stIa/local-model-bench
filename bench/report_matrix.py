@@ -38,8 +38,11 @@ def _load_mde():
 
 
 @cache
-def _mde_pp(n, discordance):
-    effect = _load_mde().minimum_detectable_effect(n, discordance) if n else None
+def _mde_pp(n, discordance, family_size=1):
+    if not n:
+        return None
+    planner = _load_mde()
+    effect = planner.minimum_detectable_effect(n, discordance, alpha=planner.ALPHA / family_size)
     return None if effect is None else 100 * effect
 
 
@@ -72,6 +75,7 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit')
                    unrecorded=run.unrecorded)
               for i, (run, summary) in enumerate(zip(runs, summaries, strict=True), 1)]
     lookup = {str(run.path): (model['id'], run) for model, run in zip(models, runs)}
+    family_size = sum(comparison.role == 'claim' for comparison in comparisons)
     claim, sensitivity, ranking = [], [], []
     for comparison in comparisons:
         a, run_a = lookup[comparison.file_a]
@@ -101,10 +105,12 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit')
             n = comparison.retained
             fraction = (comparison.b + comparison.c) / n if n else None
             mde = _mde_pp(n, fraction) if n else None
-            unreachable = n > 0 and mde is None
-            row.update(discordance=fraction, observed_mde_pp=mde, mde_unreachable=unreachable,
+            holm_mde = _mde_pp(n, fraction, family_size) if n and family_size > 1 else mde
+            holm_unreachable = n > 0 and holm_mde is None
+            row.update(discordance=fraction, observed_mde_pp=mde, mde_unreachable=n > 0 and mde is None,
+                       observed_mde_holm_pp=holm_mde, mde_holm_unreachable=holm_unreachable,
                        gap_below_mde=(status == 'not established' and n > 0 and
-                                      (unreachable or abs(comparison.delta_pp) < mde)))
+                                      (holm_unreachable or abs(comparison.delta_pp) < holm_mde)))
             claim.append(row)
         else:
             sensitivity.append(row)
@@ -151,7 +157,7 @@ def build_matrix(runs, comparisons, summaries, *, family_size_source='implicit')
                 partial_ties.append(dict(models=members, linked_pairs=links))
     return dict(suite=next((run.suite for run in runs if run.suite), None), models=models,
                 primary_seed=claim[0]['sampling_seed'] if claim else None,
-                family_size=len(claim), family_size_source=family_size_source,
+                family_size=family_size, family_size_source=family_size_source,
                 pairs=claim, sensitivity=sensitivity, ranking=ranking, standing=list(standing.values()),
                 tie_groups=groups, partial_ties=partial_ties, warnings=comparability_warnings(runs),
                 mde_scenarios=[dict(n=n, mde_pp=[_mde_pp(n, q) for q in SCENARIOS])
@@ -224,26 +230,33 @@ def markdown_report(data):
         ) if entry[key]]
         lines.append(f"- {entry['id']}: {entry['label']}" + (f" ({'; '.join(details)})" if details else ''))
     lines.extend(['', f'## {LIMITATIONS}', '',
-                  'MDE in pp at 80% power for one exact test (α = 0.05). Holm and the seed '
-                  'interval condition can reduce claim power.', '',
+                  'MDE columns show planning values in pp at 80% power for an exact test. '
+                  'The unadjusted level is alpha = 0.05; alpha/m is the conservative bound for '
+                  'a claim within the Holm family of m pairs. The seed interval condition can '
+                  'further reduce claim power.', '',
                   '| Retained paired tasks (n) | 10% | 20% | 30% |', '| ---: | ---: | ---: | ---: |'])
     for scenario in data['mde_scenarios']:
         values = [_number(value) if value is not None else 'unreachable' if scenario['n'] else 'n/a'
                   for value in scenario['mde_pp']]
         lines.append(f"| {scenario['n']} | {' | '.join(values)} |")
-    lines.extend(['', '| A | B | n | Observed discordance (fraction) | MDE (pp) |',
-                  '| --- | --- | ---: | ---: | ---: |'])
+    lines.extend(['', '| A | B | n | Observed discordance (fraction) | MDE (pp) | MDE at alpha/m (pp) |',
+                  '| --- | --- | ---: | ---: | ---: | ---: |'])
+    notes = []
     for row in data['pairs']:
         mde = 'unreachable' if row['mde_unreachable'] else _number(row['observed_mde_pp'])
+        holm = 'unreachable' if row['mde_holm_unreachable'] else _number(row['observed_mde_holm_pp'])
         lines.append(f"| {row['model_a']} | {row['model_b']} | {_number(row['retained'])} | "
-                     f"{_number(row['discordance'])} | {mde} |")
-    for row in data['pairs']:
+                     f"{_number(row['discordance'])} | {mde} | {holm} |")
         if row['gap_below_mde']:
-            detail = ('the MDE is unreachable at the observed discordance' if row['mde_unreachable'] else
-                      f"observed gap {_number(abs(row['delta_pp']))} pp is below the MDE "
-                      f"{_number(row['observed_mde_pp'])} pp at the observed discordance")
-            lines.append(f"\n- {row['model_a']} / {row['model_b']}: {detail} "
-                         '— a not-established verdict is NOT evidence of equality.')
+            detail = ('the Holm-level MDE is unreachable at the observed discordance'
+                      if row['mde_holm_unreachable'] else
+                      f"observed gap {_number(abs(row['delta_pp']))} pp is below the Holm-level MDE")
+            unadjusted = mde if row['mde_unreachable'] else f'{mde} pp'
+            adjusted = holm if row['mde_holm_unreachable'] else f'{holm} pp'
+            notes.append(f"\n- {row['model_a']} / {row['model_b']}: {detail} "
+                         f'(unadjusted MDE: {unadjusted}; Holm-level MDE: {adjusted}); '
+                         'a not-established verdict is NOT evidence of equality.')
+    lines.extend(notes)
     return '\n'.join(lines) + '\n'
 
 
@@ -288,6 +301,8 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
             first = next(rows, {})
             name = first['model'] if 'model' in first else next(
                 (row['model'] for row in rows if 'model' in row), None)
+            if isinstance(name, str) and ('/' in name or '\\' in name):
+                name = Path(name.replace('\\', '/')).name
             summary['model'] = name or run.path.name
         summaries.append(summary)
     source = 'implicit' if family_size is None else 'explicit'

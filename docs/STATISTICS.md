@@ -102,8 +102,10 @@ Apply the following claim conditions to each model pair and suite.
    1 for an unevaluable pair to retain the planned family size.
 2. The models have non-overlapping pass@1 intervals based on at least three
    seeds shared by both models. Include the primary seed. For each model,
-   compute one pass@1 fraction per seed as the number of functional passes
-   divided by the number of retained tasks. Use the same task IDs for every
+   divide the number of passed tasks by the number of retained tasks on each
+   seed. A task passes by strict majority of its retained repeats on that seed,
+   the same rule `bench compare` uses for McNemar. With one attempt per task,
+   this is functional passes divided by retained tasks. Use the same task IDs for every
    seed and both models in the pair. Form a two-sided 95% Student t interval
    as `mean ± t_(0.975, k−1) × s / sqrt(k)`, where `k` is the seed count and
    `s` is the sample standard deviation of the `k` fractions. Endpoints
@@ -212,14 +214,17 @@ retest excluding ambiguous outcomes are sensitivity rows only. Use
 `bench compare`. Use `--family-size N` to check the planned unordered pair
 count (mismatch exits with status 2). This checks only the number of supplied
 files. A missing planned model shrinks the Holm family and can make adjusted
-p-values anti-conservative. Always supply every planned model. For a model
-with no usable run, supply its manifest in a JSONL file with no retained
-attempts so that its pairs are shown as **not evaluable** and contribute p = 1,
-retaining the planned family size as required above. A manifest that plans
-attempts without recording outcomes or an inspection stop scores those
-attempts as failures under the regular scoring rules. When `--family-size` is omitted, the command notes
-the implicit size on stderr. Run files are displayed by basename, with
-numbered suffixes to distinguish duplicates. Markdown and JSON record the size and its source
+p-values anti-conservative. Always supply every planned model. For an unrun
+model, use a manifest-only JSONL with `"sampling_seeds": []` and no planned
+attempts, or a JSONL with an `{"type": "stop", "reason": "error_requires_inspection"}`
+row so missing planned attempts are excluded from scoring. These forms mark its
+pairs **not evaluable** and contribute p = 1, retaining the planned family size.
+Never use a manifest with `task_ids` and sampling seeds but no results or
+inspection stop for an unrun model: every planned attempt scores FAIL
+(pass@1 = 0), and other models can receive real arrows over the unrun model.
+When `--family-size` is omitted, the command notes the implicit size on stderr.
+Run files use basenames with numbered suffixes to distinguish duplicates, and
+path-like model names use their final component. Markdown and JSON record the size and its source
 (`family_size` and `family_size_source` in JSON). JSON identifies pair members
 as `model_a` and `model_b`; `b` and `c` are discordant counts.
 
@@ -228,8 +233,10 @@ seed t intervals that agree with the claim-seed direction when applicable.
 Endpoints that touch overlap. A direction conflict is shown as a not-established
 verdict with `seed_interval_direction_conflict` in JSON. With fewer
 than three retained shared seeds or zero observed seed variance, the arrow
-depends on McNemar alone. McNemar tests paired task outcomes on the claim
-seed using the same strict majority vote as `bench compare`.
+depends on McNemar alone. Both the seed t intervals and the claim-seed
+McNemar test count a task as passed by strict majority of its retained repeats
+on that seed, as `bench compare` does for McNemar. With one attempt per task,
+the seed rate is functional passes divided by retained tasks.
 
 The Pass@1 point estimator is the same in all cases: average the retained
 pass fractions across tasks on each seed, then weight seeds equally. The
@@ -250,12 +257,15 @@ relationships. Connected groups with missing links are shown as partial ties
 (`partial_ties` in JSON) with the linked pairs listed. Every model has a standing,
 and incomplete claims carry a
 warning on the arrow. Pairs without retained tasks are **not evaluable**.
-The MDE estimates the gap required for 80% power in one unadjusted test,
-given the pair's retained n and an assumed discordance. The observed-discordance
-calculation is a sample-size diagnostic; it does not change the verdict.
-When tasks are retained but the target power is unattainable, the MDE is
-`unreachable` (`mde_unreachable` in JSON). Below-MDE and unreachable-MDE
-notes are shown only for pairs whose difference was not established.
+The per-pair MDE columns give planning gaps at 80% power for the retained
+count and observed discordance, at both unadjusted alpha = 0.05 and alpha/m.
+The latter is the conservative bound for a claim within the Holm family of
+m pairs: its smallest p-value must be below alpha/m. These diagnostics leave
+the verdict unchanged. When tasks are retained but the target power is
+unattainable, the corresponding MDE is `unreachable` (`mde_unreachable` or
+`mde_holm_unreachable` in JSON). The Holm-level value is `observed_mde_holm_pp`.
+A not-established verdict gets an equality caveat when the gap is below the
+Holm-level MDE or that MDE is unreachable.
 
 Independently recompute the claim matrix with `python3 -m scripts.audit_independent --matrix A.jsonl B.jsonl`. Add `--report-json matrix.json` to check claim counts, p-values, gaps, Pass@1 and confidence intervals, seed-interval status and direction, verdicts, arrows, standing relations, and ties. Input order determines the model IDs; use the original order and the same `--primary-seed` override, if any. Otherwise the auditor selects the common first manifest seed, then 42 if present, then the smallest observed or planned seed. With more than 31 retained shared seeds it reports `not recomputed` for the interval and makes no arrow for the pair. It does not audit MDE or sensitivity analyses.
 
