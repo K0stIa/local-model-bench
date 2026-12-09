@@ -8,6 +8,7 @@ from itertools import combinations
 import json
 from math import comb
 from pathlib import Path
+import re
 
 from .reporting import format_rate_interval, wilson_95_bounds
 from .stats import (comparability_warnings, compare_runs, seed_interval_condition,
@@ -294,6 +295,7 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
             row.analysis = 'ambiguous outcomes excluded'
             comparisons.append(row)
     summaries = []
+    model_names = []
     for path, run in zip(paths, runs):
         summary = model_summary(run)
         with path.open(encoding='utf-8') as stream:
@@ -301,9 +303,28 @@ def load_matrix(paths, primary_seed=None, *, family_size=None):
             first = next(rows, {})
             name = first['model'] if 'model' in first else next(
                 (row['model'] for row in rows if 'model' in row), None)
-            if isinstance(name, str) and ('/' in name or '\\' in name):
-                name = Path(name.replace('\\', '/')).name
-            summary['model'] = name or run.path.name
+        basename = name
+        if isinstance(name, str):
+            basename = re.sub(r'^[A-Za-z]:', '', name).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+            if basename in ('', '.', '..'):
+                basename = None
+        model_names.append((name, basename or run.path.name))
         summaries.append(summary)
+    basenames = {basename for _, basename in model_names if isinstance(basename, str)}
+    used = {basename for name, basename in model_names if isinstance(basename, str) and name == basename}
+    published = {}
+    for summary, (name, basename) in zip(summaries, model_names):
+        label = basename
+        if isinstance(basename, str) and name != basename:
+            key = (name, basename) if isinstance(name, str) and name else (None, basename)
+            if key not in published:
+                suffix = 2
+                if label in used:
+                    while (label := f'{basename} ({suffix})') in used or label in basenames:
+                        suffix += 1
+                published[key] = label
+                used.add(label)
+            label = published[key]
+        summary['model'] = label
     source = 'implicit' if family_size is None else 'explicit'
     return build_matrix(runs, comparisons, summaries, family_size_source=source)

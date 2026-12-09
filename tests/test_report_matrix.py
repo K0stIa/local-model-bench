@@ -606,6 +606,28 @@ class ReportMatrixTest(unittest.TestCase):
         self.assertIn('- M1: 1 time_budget_failures; scored FAIL in pass@1.', text)
         self.assertIn('- M2: 1 unrecorded; scored FAIL in pass@1.', text)
 
+    def test_two_model_explicit_empty_seed_list_does_not_create_planned_attempts(self):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs({42: [True]}, {}))
+            paths[1].write_text(json.dumps(dict(type='manifest', model='empty',
+                                               task_ids=['0'], sampling_seeds=[])) + '\n')
+            data = self.assert_auditor_agrees(paths)
+        self.assertEqual(data['family_size'], 1)
+        self.assertIsNone(data['models'][1]['pass_at_1'])
+        self.assertEqual(data['pairs'][0]['verdict'], 'not evaluable')
+        self.assertEqual(data['pairs'][0]['p_holm'], 1)
+
+    def test_auditor_and_manual_three_pair_single_term_tails(self):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs({42: [True] * 10},
+                                                    {42: [False] * 10},
+                                                    {42: [True] * 3 + [False] * 7}))
+            data = self.assert_auditor_agrees(paths)
+        # 2 * C(d,0) / 2**d for d=10, 7, 3 respectively; Holm multiplies by 3, 2, 1.
+        expected = [(10, 0, 2/1024, 6/1024), (7, 0, 2/128, 4/128), (0, 3, 2/8, 2/8)]
+        for row, values in zip(data['pairs'], expected, strict=True):
+            self.assertEqual(tuple(row[key] for key in ('b', 'c', 'p', 'p_holm')), values)
+
     def test_auditor_and_manual_three_pair_binomial_values(self):
         # First family: AB has p=2/128, AC has p=2*(1+10)/1024, BC has
         # p=min(1, 2*(1+3)/8)=1. Holm starts at 3*2/128=0.046875,
@@ -719,6 +741,38 @@ class ReportMatrixTest(unittest.TestCase):
         self.assertIn('| M1 | model-a.gguf |', text)
         self.assertIn('| M2 | model-b.gguf |', text)
         self.assertNotIn('private-dir', text)
+
+    def assert_published_model_names(self, names, expected):
+        with TemporaryDirectory() as directory:
+            paths = write_runs(directory, make_runs(*({42: [True]} for _ in names)))
+            for path, name in zip(paths, names, strict=True):
+                manifest, *results = path.read_text().splitlines()
+                path.write_text('\n'.join([json.dumps(dict(json.loads(manifest), model=name)), *results]) + '\n')
+            data = load_matrix(paths)
+            expected = [name if name is not None else path.name
+                        for name, path in zip(expected, paths, strict=True)]
+        with self.subTest(format='JSON'):
+            self.assertEqual([model['model'] for model in data['models']], expected)
+        with self.subTest(format='Markdown'):
+            text = markdown_report(data)
+            for i, name in enumerate(expected, 1):
+                self.assertIn(f'| M{i} | {name} |', text)
+
+    def test_trailing_separator_model_name_collision(self):
+        self.assert_published_model_names(['a/foo/', 'b/foo'], ['foo', 'foo (2)'])
+
+    def test_model_name_falls_back_to_run_label(self):
+        self.assert_published_model_names(['a/..', '/', 'C:\\', '..', 'a/.'], [None] * 5)
+
+    def test_windows_drive_prefix_is_removed_from_model_name(self):
+        self.assert_published_model_names(['C:secret', r'C:\dir\model.gguf'], ['secret', 'model.gguf'])
+
+    def test_model_basename_collision_distinguishes_only_different_models(self):
+        self.assert_published_model_names(['a/foo', 'b/foo', 'a/foo', 'c/foo', 'foo (2)'],
+                                          ['foo', 'foo (3)', 'foo', 'foo (4)', 'foo (2)'])
+
+    def test_plain_model_name_stays_unchanged_with_path_collision(self):
+        self.assert_published_model_names(['private/plain', 'plain'], ['plain (2)', 'plain'])
 
     def test_model_name_scan_stops_at_first_model_key(self):
         runs = make_runs({42: [True]}, {42: [False]})

@@ -24,8 +24,11 @@ Keep this section order in each published `results/*/REPORT.md`:
    Wilson or task-cluster bootstrap intervals. Pass@1 averages per-task pass
    fractions within each seed and weights seeds equally. On a single seed,
    unequal retained attempt counts can make it differ from `bench report`'s
-   pooled pass@1. Run files use unique basename labels; path-like model names
-   use their final component.
+   pooled pass@1. Run files use unique basename labels.
+   Path-like model names drop any leading Windows drive prefix and root, use the
+   last nonempty component split on `/` or `\`, fall back to the run-file label
+   for an empty component, `.` or `..`, and use numbered suffixes to distinguish
+   different originals while preserving plain names.
 3. **Pairwise significance matrix:** all planned pairs, discordant counts,
    signed gaps, exact and adjusted p-values, seed-interval status, verdicts,
    and incompleteness warnings. Separate sensitivity analyses from claims.

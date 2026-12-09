@@ -223,8 +223,12 @@ Never use a manifest with `task_ids` and sampling seeds but no results or
 inspection stop for an unrun model: every planned attempt scores FAIL
 (pass@1 = 0), and other models can receive real arrows over the unrun model.
 When `--family-size` is omitted, the command notes the implicit size on stderr.
-Run files use basenames with numbered suffixes to distinguish duplicates, and
-path-like model names use their final component. Markdown and JSON record the size and its source
+Run files use basenames with numbered suffixes to distinguish duplicates.
+Path-like model names drop any leading Windows drive prefix and root, use the last
+nonempty component split on `/` or `\`, fall back to the run-file label for an
+empty component, `.` or `..`, and use numbered suffixes to distinguish different
+originals while preserving plain names.
+Markdown and JSON record the size and its source
 (`family_size` and `family_size_source` in JSON). JSON identifies pair members
 as `model_a` and `model_b`; `b` and `c` are discordant counts.
 
