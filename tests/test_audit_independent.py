@@ -146,16 +146,10 @@ class IndependentAuditTests(unittest.TestCase):
         return row["task"]
 
     def bench_report(self, name, *args):
-        output = subprocess.run(
+        return subprocess.run(
             [sys.executable, "-B", "-m", "bench", "report", str(self.raw / name), *args],
             cwd=REPO, capture_output=True, text=True, check=True,
         ).stdout
-        if args:
-            return output
-        # Audit fixtures exercise the published schema; seed_summary is CLI-only.
-        report = json.loads(output)
-        del report["seed_summary"]
-        return json.dumps(report)
 
     def status_report(self):
         shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
@@ -252,6 +246,39 @@ class IndependentAuditTests(unittest.TestCase):
         self.write_summary(report)
         self.assert_audit_failed(".pass_at_1_with_exclusions_wilson_95[1]",
                                  "--trace-glob", STATUS_TRACE)
+
+    def test_audits_real_uneven_seed_summary_and_rejects_tampering(self):
+        shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
+        manifest, *rows = self.read_trace(STATUS_TRACE)
+        manifest.update(sampling_seeds=[7, 8])
+        records = []
+        for seed in (7, 8):
+            for index, row in enumerate(rows):
+                record = dict(row, sampling_seed=seed, request=dict(row['request'], seed=seed))
+                if (seed, index) in {(7, 3), (8, 0)}:
+                    record.update(error='Synthetic transport failure', score={
+                        'functional_pass': False, 'strict_pass': False, 'status': 'infra_error',
+                    })
+                records.append(record)
+        self.write_trace(STATUS_TRACE, [manifest, *records])
+        output = self.bench_report(STATUS_TRACE)
+        self.summary.write_text(output)
+        result = self.run_audit('--trace-glob', STATUS_TRACE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(output)['seed_summary']
+        self.assertEqual(summary['bootstrap_ci'], [0., 1.])
+        for field, value, path in (
+            ('mean', .4, '.mean'),
+            ('bootstrap_ci', [.1, 1.], '.bootstrap_ci[0]'),
+            ('bootstrap_draws_used', 1999, '.bootstrap_draws_used'),
+            ('per_seed', [dict(summary['per_seed'][0], pass_at_1=.25), summary['per_seed'][1]],
+             '.per_seed[0].pass_at_1'),
+        ):
+            with self.subTest(field=field):
+                report = json.loads(output)
+                report['seed_summary'][field] = value
+                self.write_summary(report)
+                self.assert_audit_failed(f'.seed_summary{path}', '--trace-glob', STATUS_TRACE)
 
     def test_bench_report_markdown_has_both_pass_at_1_intervals(self):
         shutil.copyfile(FIXTURE / STATUS_TRACE, self.raw / STATUS_TRACE)
@@ -456,6 +483,8 @@ class IndependentAuditTests(unittest.TestCase):
 
     def test_expanded_summary_checks_category_statuses_and_model_totals(self):
         report = self.status_report()
+        # The expanded exporter does not publish seed summaries.
+        report.pop("seed_summary")
         category = {key: value for key, value in report.items() if key not in (
             "errors", "wall_seconds", "length_finishes", "tokens", "time",
         )}

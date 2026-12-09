@@ -39,14 +39,29 @@ and wall timeouts). Pairs with no retained attempts are missing. For seed `s`,
 compute `p_s = sum_t x_ts / n_s` over its `n_s` retained tasks. The model's
 pass@1 is `mean = sum_s p_s / S`, equally weighting the `S` evaluable seeds.
 The JSON `seed_summary` includes `n_tasks` (the union of retained task IDs),
-`n_seeds`, and `per_seed` rates and denominators.
+`n_seeds`, and `per_seed` rates and task denominators. A result with no
+resolvable seed is included in one explicit unknown group (`null` in JSON),
+sorted after numeric seeds. Seed resolution uses the result, request, or a
+unique matching manifest attempt or manifest seed; a legacy manifest without
+seed metadata keeps its historical default of 42. Invalid planned-attempt
+entries are ignored for seed inference in `bench report`.
 
-For the 95% CI, draw `n_tasks` task IDs with replacement from that union and
-recompute the mean, keeping all seed results and missing cells for each task
-together. Take the 2.5th and 97.5th percentiles of the bootstrap estimates
-(linearly interpolated, 2,000 draws with RNG seed 0 by default). With uneven
-coverage, skip draws that lose every retained task for any evaluable seed.
-Heavy exclusions can leave few usable draws and make the interval unreliable.
+For the 95% CI, use `random.Random(0).choices` to draw `n_tasks` task IDs
+with replacement from the sorted union, 2,000 times by default. For each draw,
+average the precomputed `x_ts` values for each seed over its covered sampled
+tasks, counting a task once per occurrence. Average the resulting seed means,
+omitting only seeds with no coverage in that draw. A draw with no covered seed
+is unusable; every draw from a nonempty union has coverage. With complete
+coverage, average the seed rates within each task first, then average those
+cluster means over the draw, preserving the original floating-point order.
+Take the inclusive 2.5th and 97.5th percentiles (linear interpolation at
+`(B - 1) * p` in the sorted usable estimates, with `B` usable draws).
+
+JSON records `bootstrap_draws_requested`, `bootstrap_draws_used`, and
+`bootstrap_ci_unavailable_reason`. The CI is unavailable with fewer than half
+(rounding down) of requested draws or fewer than two usable draws. Markdown
+shows the reason as `CI unavailable`. The independent auditor recomputes the
+CLI's default estimator and checks the exact endpoints and draw counts.
 Tasks are the unit that generalises. Outcomes on the same task across seeds
 can be positively correlated, so independently resampling attempts can yield
 an interval that is too narrow. This CI is conditional on the observed seeds.
@@ -57,7 +72,8 @@ observed seed rates and can also reflect differing task coverage; it is not a
 CI for generalisation. Few seeds give a noisy estimate of spread. With one
 seed the task bootstrap still applies and spread is undefined. With no
 retained tasks the mean, interval, and spread are undefined. JSON uses `null`
-for undefined values; Markdown uses `n/a`.
+for undefined values; Markdown uses `n/a` for the mean and spread, and
+`CI unavailable` for the interval.
 
 `bench.stats.pass_at_k` optionally estimates pass@k from per-task counts. For
 `n` attempts and `c` passes, the unbiased estimator under independent draws

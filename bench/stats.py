@@ -183,26 +183,46 @@ def pass_at_k(task_counts: dict[str, tuple[int, int]], k: int) -> float | None:
 
 def _task_bootstrap(by_seed, tasks, samples, seed):
     if not tasks:
-        return None
+        return None, 0
     rng = Random(seed)
     estimates = []
-    if all(len(rates) == len(tasks) for rates in by_seed.values()):
+    size = len(tasks)
+    if all(len(rates) == size for rates in by_seed.values()):
         task_means = [fmean(rates[task] for rates in by_seed.values()) for task in tasks]
         for _ in range(samples):
-            estimates.append(fmean(rng.choices(task_means, k=len(tasks))))
+            estimates.append(fmean(rng.choices(task_means, k=size)))
     else:
+        # Each vector holds the precomputed pass/count ratio per task. Zero
+        # coverage is distinct from a covered task with zero passes.
+        vectors = [tuple(rates.get(task) for task in tasks) for rates in by_seed.values()]
+        population = range(size)
         for _ in range(samples):
-            draw = rng.choices(tasks, k=len(tasks))
-            seed_values = [[rates[task] for task in draw if task in rates]
-                           for rates in by_seed.values()]
-            if all(seed_values):
-                estimates.append(fmean(fmean(values) for values in seed_values))
-    if not estimates:
-        return None
-    if len(estimates) == 1:
-        return estimates[0], estimates[0]
+            draw = rng.choices(population, k=size)
+            seed_means = []
+            for vector in vectors:
+                values = [vector[i] for i in draw if vector[i] is not None]
+                if values:
+                    seed_means.append(fmean(values))
+            if seed_means:
+                estimates.append(fmean(seed_means))
+    used = len(estimates)
+    if used < max(2, samples // 2):
+        return None, used
     percentiles = quantiles(estimates, n=40, method='inclusive')
-    return percentiles[0], percentiles[-1]
+    return (percentiles[0], percentiles[-1]), used
+
+
+def _planned_seed_entries(manifest):
+    entries = manifest.get('attempts')
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            yield _attempt_key(entry.get('task'), entry.get('seed'), entry.get('repeat', 0))
+        except ValueError:
+            continue
 
 
 def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
@@ -216,8 +236,8 @@ def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
     for index, row in enumerate(rows):
         if row.get('type') == 'manifest':
             manifest = row
-            for attempt in manifest.get('attempts', []):
-                planned_seeds[attempt['task'], attempt.get('repeat', 0)].add(attempt['seed'])
+            for task, planned_seed, repeat in _planned_seed_entries(manifest):
+                planned_seeds[task, repeat].add(planned_seed)
         if row.get('type') != 'result' or result_status(row) in EXCLUDED:
             continue
         task = row.get('task')
@@ -225,7 +245,8 @@ def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
         if sampling_seed is None:
             sampling_seed = (row.get('request') or {}).get('seed', row.get('seed'))
         if sampling_seed is None:
-            seeds = planned_seeds.get((task, row.get('repeat', 0))) or _manifest_seeds(manifest)
+            fallback = (DEFAULT_SAMPLING_SEED,) if manifest else ()
+            seeds = planned_seeds.get((task, row.get('repeat', 0))) or _manifest_seeds(manifest, fallback)
             sampling_seed = next(iter(seeds)) if len(seeds) == 1 else None
         # Legacy report inputs may lack task IDs; each such row is its own task.
         task_key = (task is None, index if task is None else task)
@@ -237,10 +258,17 @@ def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
     per_seed = [dict(sampling_seed=key, pass_at_1=fmean(rates.values()), n_tasks=len(rates))
                 for key, rates in by_seed.items()]
     rates = [item['pass_at_1'] for item in per_seed]
+    interval, used = _task_bootstrap(by_seed, tasks, bootstrap_samples, seed)
+    reason = None
+    if interval is None:
+        reason = 'insufficient usable draws' if tasks else 'no retained tasks'
     return {
         'per_seed': per_seed,
         'mean': fmean(rates) if rates else None,
-        'bootstrap_ci': _task_bootstrap(by_seed, tasks, bootstrap_samples, seed),
+        'bootstrap_ci': interval,
+        'bootstrap_draws_requested': bootstrap_samples,
+        'bootstrap_draws_used': used,
+        'bootstrap_ci_unavailable_reason': reason,
         'seed_sd': stdev(rates) if len(rates) > 1 else None,
         'seed_range': (min(rates), max(rates)) if len(rates) > 1 else None,
         'n_tasks': len(tasks),

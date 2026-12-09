@@ -22,7 +22,7 @@ SUITES = ('custom', 'humaneval', 'humanevalplus', 'bfcl', 'assist-mini')
 
 
 def _report(path, output_format='json'):
-    from .reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals
+    from .reporting import WILSON_NOTE, format_rate_interval, pass_at_1_intervals
     from .stats import summarize_seeds
 
     rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -46,14 +46,20 @@ def _report(path, output_format='json'):
         print('\n| Metric | Proportion |\n| --- | ---: |')
         for mode in ('without', 'with'):
             key = f'pass_at_1_{mode}_exclusions'
-            cell = format_wilson_rate(payload[key], payload[f'{key}_wilson_95'])
+            cell = format_rate_interval(payload[key], payload[f'{key}_wilson_95'])
             print(f'| pass@1 {mode} exclusions | {cell} |')
         mean = seed_summary['mean']
         interval = seed_summary['bootstrap_ci']
-        cell = format_wilson_rate(mean, interval)
-        if mean is not None and interval is None:
-            cell = f'{mean:.4f} [n/a]'
-        print(f'\nMean pass@1 across seeds (95% task-bootstrap CI): {cell}')
+        if interval is None:
+            value = 'n/a' if mean is None else f'{mean:.4f}'
+            reason = seed_summary['bootstrap_ci_unavailable_reason']
+            cell = f'{value} (CI unavailable: {reason})'
+        else:
+            cell = format_rate_interval(mean, interval)
+        print(f'\nMean functional pass@1 across seeds (95% task-bootstrap CI): {cell}')
+        print(f'{seed_summary["n_tasks"]} retained tasks; '
+              f'{seed_summary["bootstrap_draws_used"]}/{seed_summary["bootstrap_draws_requested"]} '
+              f'usable draws. Method: {seed_summary["method"]}.')
         for item in seed_summary['per_seed']:
             seed = item['sampling_seed']
             label = seed if seed is not None else 'unknown'

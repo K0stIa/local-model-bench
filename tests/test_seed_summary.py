@@ -3,7 +3,8 @@ import json
 import random
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from bench.__main__ import _report
 from bench.stats import pass_at_k, summarize_seeds
@@ -38,7 +39,43 @@ class SeedSummaryTests(unittest.TestCase):
         self.assertEqual(summary['n_tasks'], 2)
         self.assertEqual([item['n_tasks'] for item in summary['per_seed']], [1, 2])
         self.assertEqual(summary['mean'], .5)
-        self.assertEqual(summary['bootstrap_ci'], (.5, .5))
+        self.assertEqual(summary['bootstrap_ci'], (0., .5))
+        self.assertEqual(summary['bootstrap_draws_used'], 2000)
+        self.assertEqual(summary['bootstrap_draws_requested'], 2000)
+
+    def test_complete_coverage_preserves_pre_change_bootstrap_exactly(self):
+        rows = [row(str(i), seed, (i + seed) % 4 < seed)
+                for i in range(9) for seed in (1, 2, 3)]
+        self.assertEqual(summarize_seeds(rows, bootstrap_samples=31)['bootstrap_ci'],
+                         (0.21296296296296294, 0.6944444444444444))
+
+    def test_single_usable_draw_has_no_interval_and_reports_reason(self):
+        from bench.stats import _task_bootstrap
+
+        # Valid task unions cannot yield empty draws; inject an uncovered task
+        # directly to exercise the defensive threshold.
+        with patch('bench.stats.Random') as rng:
+            rng.return_value.choices.side_effect = [[0, 0]] + [[1, 1]] * 5
+            self.assertEqual(_task_bootstrap({1: {'a': 1.}}, ['a', 'b'], 6, 0), (None, 1))
+        rows = [row('a', 1, True)]
+        with patch('bench.stats._task_bootstrap', return_value=(None, 1)):
+            summary = summarize_seeds(rows, bootstrap_samples=6)
+            self.assertIsNone(summary['bootstrap_ci'])
+            self.assertEqual(summary['bootstrap_ci_unavailable_reason'], 'insufficient usable draws')
+            self.assertEqual(summary['bootstrap_draws_used'], 1)
+            self.assertEqual(summary['bootstrap_draws_requested'], 6)
+
+    def test_unknown_seed_and_malformed_manifest_attempts_in_report(self):
+        self.assertIsNone(json.loads(self.report([row('a', None, True)]))
+                          ['seed_summary']['per_seed'][0]['sampling_seed'])
+        manifest = dict(type='manifest', sampling_seeds=[7, 8], attempts=[
+            None, {}, {'task': 'a'}, {'seed': 7}, {'task': 'a', 'seed': True},
+            {'task': 'a', 'seed': 8, 'repeat': -1}, {'task': 'a', 'seed': 7},
+        ])
+        rows = [manifest, row('a', None, True), row('b', None, False)]
+        summary = json.loads(self.report(rows))['seed_summary']
+        self.assertEqual([entry['sampling_seed'] for entry in summary['per_seed']], [7, None])
+        self.assertIn('Seed unknown', self.report(rows, 'markdown'))
 
     def test_single_legacy_seed_and_empty_or_all_excluded(self):
         summary = summarize_seeds([dict(type='manifest', profile={'seed': 42}), row('a', None, True)])
@@ -96,19 +133,39 @@ class SeedSummaryTests(unittest.TestCase):
         self.assertIsNone(pass_at_k({}, 1))
         self.assertAlmostEqual(pass_at_k({'a': (10**16, 1)}, 2), 2e-16, delta=1e-30)
 
-    def test_report_additive_json_and_markdown(self):
-        rows = [row('a', 42, True), row('a', 43, False), row('b', 43, False, 'infra_error')]
+    def test_pass_at_k_rejects_negative_k_impossible_counts_and_bools(self):
+        for counts, k in [({'a': (1, 0)}, -1), ({'a': (1, 2)}, 1),
+                          ({'a': (True, 0)}, 1), ({'a': (1, False)}, 1),
+                          ({'a': (1, 0)}, True)]:
+            with self.subTest(counts=counts, k=k), self.assertRaises(ValueError):
+                pass_at_k(counts, k)
+
+    @staticmethod
+    def report(rows, output_format='json'):
         path = Mock()
         path.read_text.return_value = '\n'.join(map(json.dumps, rows))
         with redirect_stdout(io.StringIO()) as output:
-            _report(path)
-        report = json.loads(output.getvalue())
+            _report(path, output_format)
+        return output.getvalue()
+
+    def test_report_additive_json_matches_full_origin_main_golden(self):
+        rows = [row('a', 42, True), row('a', 43, False), row('b', 43, False, 'infra_error')]
+        report = json.loads(self.report(rows))
         self.assertEqual(report.pop('seed_summary')['mean'], .5)
-        self.assertEqual(report['functional'], 1)
-        self.assertEqual(report['attempted'], 3)
-        self.assertEqual(report['pass_at_1_with_exclusions'], .5)
-        self.assertEqual(report['pass_at_1_without_exclusions'], 1 / 3)
-        with redirect_stdout(io.StringIO()) as output:
-            _report(path, 'markdown')
-        for text in ('95% task-bootstrap CI', '0.5000 [0.5000; 0.5000]', 'Seed 42', 'Seed 43', 'Model noise'):
-            self.assertIn(text, output.getvalue())
+        golden = Path(__file__).with_name('fixtures') / 'bench_report_origin_main.json'
+        self.assertEqual(report, json.loads(golden.read_text()))
+
+    def test_markdown_functional_method_counts_and_unavailable_ci(self):
+        rows = [row('a', 42, True), row('a', 43, False)]
+        rendered = self.report(rows, 'markdown')
+        for text in ('Mean functional pass@1', '95% task-bootstrap CI', '0.5000 [0.5000; 0.5000]',
+                     'Seed 42', 'Seed 43', 'Model noise', '1 retained tasks', '2000/2000 usable draws',
+                     'Method: 95% task-cluster percentile bootstrap'):
+            self.assertIn(text, rendered)
+        self.assertIn('CI unavailable: no retained tasks', self.report([], 'markdown'))
+
+    def test_default_report_bootstrap_is_deterministic(self):
+        rows = [row('a', 7, True), row('a', 8, True), row('b', 8, False)]
+        first, second = (json.loads(self.report(rows))['seed_summary'] for _ in range(2))
+        self.assertEqual(first['bootstrap_ci'], [0., 1.])
+        self.assertEqual(first['bootstrap_ci'], second['bootstrap_ci'])
