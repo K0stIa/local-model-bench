@@ -9,6 +9,12 @@ Reproducible local benchmarks for coding, tool calling and interpretation of syn
 - Aggregate historical report: `results/legacy-20261106/REPORT.md`. Raw requests, responses, tool transcripts and detailed grading JSON remain local and are not published. Historical conditions differ from the current harness. Legacy sources are stored as `.py.txt`, not recommended executors; their prompts have been adapted to English, so they are not exact historical reproductions.
 - Fail-closed `bubblewrap` sandbox for generated code: separate PID/network/user namespaces, no home filesystem, read-only root/system libraries, 16 MiB tmpfs, and CPU/RAM/output/time/process limits. This is defense in depth, not a VM or protection guaranteed against kernel exploits.
 
+For new `results/*/REPORT.md` publications, generate or check the statistical sections against the [report template](docs/REPORT_TEMPLATE.md). Supply one local JSONL per model from the same suite and include the full planned comparison family. The report includes pass@1 intervals, paired tests, qualified ranking arrows, and sample-size limitations.
+
+```sh
+python3 -m bench report-matrix A.jsonl B.jsonl C.jsonl --output REPORT.md
+```
+
 ## Quick start
 
 Requires Linux, Python 3.12+, git and bubblewrap with user namespaces enabled. The original suites use Python's standard library. HumanEval+ additionally requires NumPy in the sandbox's system Python (validated here with NumPy 1.26.4). Model-free validation:

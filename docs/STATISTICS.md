@@ -202,6 +202,29 @@ Proportions for the Paired-Sample Design,” *Biometrics* 43(1), 207–211.
 Published aggregate results alone lack the paired observations and repeated
 seeds needed to apply the claim rule.
 
+## Report matrix and ranking rules
+
+`bench report-matrix` uses one JSONL per model from a single suite. It applies
+Holm to all supplied pairs on the selected claim seed, using p = 1 for pairs
+without retained tasks. Secondary seeds, pooled analyses, and a primary-seed
+retest excluding ambiguous outcomes are sensitivity rows only. Use `--primary-seed` to select the predesignated seed; the default
+matches `bench compare`.
+
+An arrow identifies a pair with Holm-adjusted McNemar p < 0.05 and separated
+seed t intervals when applicable. Endpoints that touch overlap. With fewer
+than three retained shared seeds or zero observed seed variance, the arrow
+depends on McNemar alone. Matched repeats use the same strict majority vote
+as `bench compare`. The pass@1 table uses one strict majority outcome per
+retained task for a single seed; multiple seeds use the descriptive bootstrap
+estimator above.
+
+**Difference not established** means a claim condition failed. A tie group
+collects mutually unestablished comparisons, and provides no evidence that
+models are equivalent. Pairs without retained tasks are **not evaluable**.
+The MDE estimates the gap required for 80% power in one unadjusted test,
+given the pair's retained n and an assumed discordance. The observed-discordance
+calculation is a sample-size diagnostic; it does not change the verdict.
+
 ## Compare result files
 
 Pass one local JSONL file per model from the same suite. Include all models in

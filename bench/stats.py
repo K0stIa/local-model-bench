@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import combinations, product
 import json
-from math import expm1, fsum, log, log1p, sqrt
+from functools import cache
+from math import cos, expm1, fsum, log, log1p, pi, sin, sqrt, tan
+from math import isclose
 from pathlib import Path
 from random import Random
 from statistics import NormalDist, fmean, quantiles, stdev
@@ -281,7 +283,7 @@ def summarize_seeds(rows: Iterable[dict], *, bootstrap_samples: int = 2000,
     }
 
 
-def read_run(path: Path) -> Run:
+def read_run(path: Path, *, exclude_ambiguous: bool = False) -> Run:
     """Read one run and score missing planned attempts using its stop reason."""
     manifest = {}
     attempts: dict[Attempt, Outcome] = {}
@@ -339,7 +341,9 @@ def read_run(path: Path) -> Run:
                     attempts[key] = False
                     budget_failures_by_seed[seed] = budget_failures_by_seed.get(seed, 0) + 1
                 elif 'status' in score:
-                    attempts[key] = _status_outcome(score['status'], 'result row')
+                    status = score['status']
+                    attempts[key] = (None if exclude_ambiguous and status == Status.UNKNOWN
+                                     else _status_outcome(status, 'result row'))
                 else:
                     # A legacy runner error is an infrastructure failure; "error": null is not.
                     attempts[key] = None if row.get('error') is not None else score.get('functional_pass') is True
@@ -367,7 +371,8 @@ def read_run(path: Path) -> Run:
                     budget_failures_by_seed[seed] = budget_failures_by_seed.get(seed, 0) + 1
                 else:
                     unrecorded += 1
-            attempts.setdefault(key, missing_outcome)
+            outcome = None if exclude_ambiguous and not budget_stopped else missing_outcome
+            attempts.setdefault(key, outcome)
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError(f'{path}: invalid manifest: {exc}') from exc
     suite = manifest.get('suite')
@@ -425,6 +430,57 @@ def _compare_tasks(a: Run, b: Run, analysis: str, seed: int | None,
                       mcnemar(a_only, b_only), delta, retained, total - retained)
 
 
+@cache
+def _student_t_975(df: int) -> float:
+    """Invert the central t probability using x = sqrt(df) * tan(theta)."""
+    def central(theta):
+        # Integral of cos(theta)**(df-1), divided by its integral to pi/2.
+        power = (df - 1) % 2
+        numerator = sin(theta) if power else theta
+        denominator = 1.0 if power else pi / 2
+        for k in range(power + 2, df, 2):
+            numerator = ((k - 1) * numerator + sin(theta) * cos(theta)**(k - 1)) / k
+            denominator *= (k - 1) / k
+        return numerator / denominator
+
+    low, high = 0.0, pi / 2
+    for _ in range(55):
+        middle = (low + high) / 2
+        if central(middle) < 0.95:
+            low = middle
+        else:
+            high = middle
+    return sqrt(df) * tan((low + high) / 2)
+
+
+def seed_interval_condition(a: Run, b: Run, primary_seed: int | None) -> dict:
+    """Evaluate between-seed separation on the same tasks and outcomes as McNemar."""
+    paired = pair_tasks(a, b)
+    seeds = sorted(seed for seed, tasks in paired.items() if tasks)
+    result = dict(seeds=seeds, intervals=None, status='not applicable: fewer than 3 retained shared seeds')
+    if len(seeds) < 3:
+        return result
+    if primary_seed not in seeds:
+        return dict(result, status='not applicable: primary seed has no retained pairs')
+    intervals = []
+    for side in (0, 1):
+        rates = []
+        for seed in seeds:
+            tasks = paired[seed]
+            passes = sum(2 * sum(pair[side] for pair in attempts) > len(attempts)
+                         for attempts in tasks.values())
+            rates.append(passes / len(tasks))
+        spread = stdev(rates)
+        if spread == 0:
+            return dict(result, status='seed variance not observed')
+        mean = fmean(rates)
+        half = _student_t_975(len(seeds) - 1) * spread / sqrt(len(seeds))
+        intervals.append([mean - half, mean + half])
+    left, right = sorted(intervals)
+    separated = left[1] < right[0] and not isclose(left[1], right[0], abs_tol=1e-14, rel_tol=0)
+    return dict(result, intervals=intervals, status='separated' if separated else 'overlap')
+
+
 def default_primary_seed(runs: list[Run]) -> int | None:
     """The manifests' common first sampling seed, else 42 if present, else the smallest seed.
 
@@ -438,7 +494,8 @@ def default_primary_seed(runs: list[Run]) -> int | None:
     return DEFAULT_SAMPLING_SEED if DEFAULT_SAMPLING_SEED in seeds else min(seeds, default=None)
 
 
-def compare_runs(runs: list[Run], primary_seed: int | None = None) -> list[Comparison]:
+def compare_runs(runs: list[Run], primary_seed: int | None = None, *,
+                 allow_unpaired: bool = False) -> list[Comparison]:
     """Compare all unordered run pairs, applying Holm within each analysis.
 
     Only the primary seed's rows are marked `claim`; every other row is `sensitivity`.
@@ -449,7 +506,7 @@ def compare_runs(runs: list[Run], primary_seed: int | None = None) -> list[Compa
         raise ValueError('compare requires runs from the same suite')
 
     for a, b in combinations(runs, 2):
-        if not a.seeds & b.seeds:
+        if not allow_unpaired and not a.seeds & b.seeds:
             raise ValueError(f'{a.path} and {b.path} share no sampling seed '
                              f'({sorted(a.seeds)} vs {sorted(b.seeds)}); the runs cannot be paired')
     seeds = sorted(set().union(*(run.seeds for run in runs)))

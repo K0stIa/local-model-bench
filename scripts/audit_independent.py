@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException
 from hashlib import sha256
-from itertools import product
+from itertools import combinations, product
 import json
 import math
 from pathlib import Path
@@ -819,6 +819,74 @@ def seed_summary(attempts):
         "bootstrap_ci_unavailable_reason": None if tasks else "no retained tasks",
         "method": "95% task-cluster percentile bootstrap; seed spread is model noise",
     }
+
+
+def audit_matrix(paths, primary_seed):
+    """Recompute matrix estimates and exact primary p-values from raw JSONL."""
+    runs, models = [], []
+    for path in paths:
+        with path.open(encoding='utf-8') as stream:
+            records = [parse_record(line, path) for line in stream if line.strip()]
+        manifest = records[0]
+        _, _, plan = manifest_plan(manifest, path)
+        attempts = {}
+        group = {}
+        for index, row in enumerate(records[1:], 2):
+            if row['type'] != 'result':
+                continue
+            attempt = read_attempt(row, f'{path}:{index}')
+            seed = row.get('sampling_seed', (row.get('request') or {}).get('seed'))
+            if seed is None and len(plan.sampling_seeds) == 1:
+                seed = plan.sampling_seeds[0]
+            key = row['task'], row['repeat'], seed
+            group[key] = attempt
+            interrupted = row.get('score', {}).get('budget_interrupted') is True
+            attempts[key] = (False if interrupted else None if attempt.status == 'infra_error'
+                             else attempt.functional)
+        missing = any(row.get('reason') == 'error_requires_inspection' for row in records)
+        unrun = plan.attempt_ids() - attempts.keys() if missing else set()
+        for key in plan.attempt_ids():
+            attempts.setdefault(key, None if missing else False)
+        runs.append((attempts, unrun))
+        if len({key[2] for key in attempts}) > 1:
+            summary = seed_summary(group)
+            interval = summary['bootstrap_ci']
+            models.append(dict(pass_at_1=summary['mean'], n=summary['n_tasks'],
+                               ci=list(interval) if interval is not None else None))
+        else:
+            votes = defaultdict(list)
+            for (task, _, _), outcome in attempts.items():
+                if outcome is not None:
+                    votes[task].append(outcome)
+            n = len(votes)
+            passes = sum(sum(values) > len(values) / 2 for values in votes.values())
+            interval = wilson_95(passes, n)
+            models.append(dict(pass_at_1=passes / n if n else None, n=n,
+                               ci=list(interval) if interval is not None else None))
+    pairs = []
+    for (left, left_unrun), (right, right_unrun) in combinations(runs, 2):
+        shared = left.keys() & right.keys()
+        blocked = {key[0] for run, unrun in ((left, left_unrun), (right, right_unrun))
+                   for key, value in run.items() if value is None and (key in shared or key not in unrun)}
+        by_seed = {seed: defaultdict(list) for seed in
+                   {key[2] for key in left} & {key[2] for key in right}}
+        for task, repeat, seed in shared:
+            if task not in blocked:
+                key = task, repeat, seed
+                by_seed[seed][task].append((left[key], right[key]))
+        retained = set.intersection(*(set(tasks) for tasks in by_seed.values())) if by_seed else set()
+        tasks = by_seed.get(primary_seed, {})
+        counts = Counter(tuple(sum(values) > len(values) / 2 for values in zip(*tasks[task]))
+                         for task in tasks.keys() & retained)
+        b, c = counts[True, False], counts[False, True]
+        d = b + c
+        p = min(1, 2 * sum(math.comb(d, i) for i in range(min(b, c) + 1)) / 2**d)
+        pairs.append(dict(b=b, c=c, p=p, retained=sum(counts.values())))
+    adjusted = 0
+    for remaining, pair in zip(range(len(pairs), 0, -1), sorted(pairs, key=lambda row: row['p'])):
+        adjusted = max(adjusted, min(1, remaining * pair['p']))
+        pair['p_holm'] = adjusted
+    return dict(models=models, pairs=pairs)
 
 
 def compare_publication(published, metrics, groups, diffs, warnings):

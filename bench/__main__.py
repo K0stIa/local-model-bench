@@ -209,6 +209,11 @@ def _parse_args(argv=None):
     compare.add_argument('--primary-seed', type=int, default=None,
                          help='Sampling seed whose rows are marked CLAIM (default: the manifests\' common '
                               'first seed, else 42, else the smallest seed)')
+    matrix = sub.add_parser('report-matrix', help='Generate a publication comparison matrix')
+    matrix.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL')
+    matrix.add_argument('--primary-seed', type=int)
+    matrix.add_argument('--format', choices=('markdown', 'json'), default='markdown')
+    matrix.add_argument('--output', type=pathlib.Path)
     args = parser.parse_args(argv)
     args.error = parser.error
     return args
@@ -506,6 +511,22 @@ def main():
         return
     if args.command == 'compare':
         _compare(args)
+        return
+    if args.command == 'report-matrix':
+        from .report_matrix import load_matrix, markdown_report
+
+        try:
+            if args.output and args.output.resolve() in {path.resolve() for path in args.paths}:
+                raise ValueError('--output must differ from the result files')
+            matrix = load_matrix(args.paths, args.primary_seed)
+            text = (json.dumps(matrix, indent=2, ensure_ascii=False) + '\n'
+                    if args.format == 'json' else markdown_report(matrix))
+            if args.output:
+                args.output.write_text(text, encoding='utf-8')
+            else:
+                sys.stdout.write(text)
+        except (OSError, ValueError) as exc:
+            args.error(str(exc))
         return
     _run(args)
 

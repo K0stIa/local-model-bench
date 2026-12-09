@@ -8,6 +8,14 @@ HumanEval is redistributed under its upstream MIT license; see data/humaneval/LI
 
 New candidate model manifests are pending plans, not evidence of successful downloads or inference.
 
+## Statistical report template
+
+Produce each new `results/*/REPORT.md` with `bench report-matrix`, or check
+its statistical sections against the generated output for each suite. Follow
+[the report template](REPORT_TEMPLATE.md) and retain the raw JSONL locally
+for independent recomputation. Historical aggregate-only reports cannot
+supply paired evidence for new superiority claims.
+
 ## Audit a run before publication
 
 **Any discrepancy blocks publication.** Resolve every aggregate, coverage,
