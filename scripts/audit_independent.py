@@ -159,6 +159,11 @@ def manifest_plan(record, path):
     return model, suite, TraceManifest(path, tasks, repeats, seed, tuple(sampling_seeds), profile, created)
 
 
+def is_reference_failure(execution):
+    return ("reference" in execution or "reference_status" in execution
+            or execution.get("status_reason") in ("reference_failed", "reference_not_ready"))
+
+
 def legacy_status(row, score, source):
     if "error" in row:
         return "infra_error"
@@ -168,6 +173,8 @@ def legacy_status(row, score, source):
         return "pass"
 
     execution = optional_object(score, "execution", source)
+    if is_reference_failure(execution):
+        return "infra_error"
     if execution.get("timeout"):
         return "timeout_wall"
     code = execution.get("returncode")
@@ -513,7 +520,7 @@ def summarize(suite, group):
 
         score = optional_object(row, "score", source)
         execution = optional_object(score, "execution", source)
-        if execution.get("returncode") not in (None, 0, 1):
+        if not is_reference_failure(execution) and execution.get("returncode") not in (None, 0, 1):
             exits.append({"task": task, "returncode": execution["returncode"],
                           "wall_s": execution.get("wall_s"), "wall_timeout": execution.get("timeout"),
                           "status": attempt.status})

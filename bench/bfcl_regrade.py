@@ -96,8 +96,8 @@ def disagreement_report(paths):
                 outcomes['checker_exception'] += 1
                 continue
 
-            is_v2 = bfcl.PROTOCOL in (protocol, score.get('protocol'))
-            if is_v2:
+            is_ast = bool(bfcl.AST_PROTOCOLS.intersection((protocol, score.get('protocol'))))
+            if is_ast:
                 fallback = checked['adapted_pass']
             else:
                 fallback = score.get('functional_pass')
@@ -107,7 +107,7 @@ def disagreement_report(paths):
             official = checked['official_ast_pass']
             outcomes[adapted, official] += 1
             recorded_official = score.get('official_ast_pass')
-            if is_v2 and type(recorded_official) is bool and recorded_official != official:
+            if is_ast and type(recorded_official) is bool and recorded_official != official:
                 outcomes['official_ast_drift'] += 1
             if adapted != official:
                 note = checked.get('official_ast_note')

@@ -6,6 +6,7 @@ import json
 import pathlib
 import platform
 import sys
+import tempfile
 import time
 from urllib.error import HTTPError, URLError
 
@@ -83,10 +84,16 @@ def _is_timeout(exc):
 
 def _compare(args):
     from dataclasses import asdict
+    from math import comb
     from .stats import comparability_warnings, compare_runs, read_run
 
     if len(args.paths) < 2:
         args.error('compare requires at least two JSONL files')
+    family_size = comb(len(args.paths), 2)
+    family_size_source = 'implicit' if args.family_size is None else 'explicit'
+    if args.family_size is not None and args.family_size != family_size:
+        args.error(f'--family-size {args.family_size} does not match the unordered pair count '
+                   f'of {family_size} from {len(args.paths)} input files; supply all files in the planned family')
     try:
         runs = [read_run(path) for path in args.paths]
         comparisons = compare_runs(runs, args.primary_seed)
@@ -107,11 +114,16 @@ def _compare(args):
 
         print(json.dumps([dict(asdict(row), verdict=row.verdict, incomplete=row.incomplete,
                                unevaluable=row.unevaluable, test_basis=bases.get(row.analysis),
+                               family_size=family_size if row.p is not None else None,
+                               family_size_source=family_size_source,
                                time_budget_failures={'a': budget_failures(row.file_a, row.sampling_seed),
                                                      'b': budget_failures(row.file_b, row.sampling_seed)})
                           for row in comparisons], indent=2))
         return
 
+    if family_size_source == 'implicit':
+        print(f'note: Holm family size is {family_size} (implicit, from the supplied files); '
+              'use --family-size to check the planned size', file=sys.stderr)
     for row in comparisons:
         label = f'seed {row.sampling_seed}' if row.sampling_seed is not None else row.analysis
         label += ' CLAIM' if row.role == 'claim' else ''
@@ -177,6 +189,11 @@ def _parse_args(argv=None):
         action='store_true',
         help='When usage is missing, store a labeled /tokenize estimate. It is not counted as usage.',
     )
+    warm = sub.add_parser('warm-cache', help='Generate sandbox reference payloads without a model')
+    warm.add_argument('--suite', choices=SUITES, required=True)
+    warm.add_argument('--limit', type=int, default=20)
+    warm.add_argument('--seed', type=int, default=42)
+    warm.add_argument('--cache-dir', type=pathlib.Path)
     listing = sub.add_parser('list')
     listing.add_argument('--suite', choices=SUITES, default='custom')
     report = sub.add_parser('report')
@@ -187,6 +204,8 @@ def _parse_args(argv=None):
     compare.add_argument('paths', type=pathlib.Path, nargs='+', metavar='JSONL',
                          help='Two or more result files from the same suite')
     compare.add_argument('--json', action='store_true', help='Print comparisons as JSON')
+    compare.add_argument('--family-size', type=int, metavar='N',
+                         help='Require N unordered file pairs in each Holm family')
     compare.add_argument('--primary-seed', type=int, default=None,
                          help='Sampling seed whose rows are marked CLAIM (default: the manifests\' common '
                               'first seed, else 42, else the smallest seed)')
@@ -394,8 +413,9 @@ def _run(args):
                     score = record['score'] = grade(task, choice['message'])
                     if score['status'] == Status.INFRA_ERROR:
                         execution = score.get('execution', {})
-                        reason = execution.get('status_reason', 'Grader infrastructure failure')
-                        record['error'] = (reason + ' ' + execution.get('stderr', '')[-500:]).rstrip()
+                        reason = score.get('status_reason') or execution.get('status_reason', 'Grader infrastructure failure')
+                        stderr = execution.get('stderr') or execution.get('reference', {}).get('stderr') or ''
+                        record['error'] = (reason + ' ' + stderr[-500:]).rstrip()
                     elif record['finish_reason'] == 'length':
                         score.update(functional_pass=False, strict_pass=False, truncated=True,
                                      status=Status.TRUNCATED)
@@ -438,8 +458,45 @@ def _run(args):
                     return
 
 
+def _warm_cache(args):
+    if args.suite != 'humanevalplus':
+        print(f'{args.suite}: no cache needed')
+        return 0
+
+    from . import humanevalplus
+
+    started = time.monotonic()
+    directory = args.cache_dir if args.cache_dir is not None else humanevalplus.cache_directory()
+    try:
+        humanevalplus.prepare_cache(directory)
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+    except OSError as error:
+        print(f'Cannot write reference cache {directory}: {error}', file=sys.stderr)
+        return 1
+
+    tasks = select_tasks(load_suite(args.suite), args.limit, args.seed)
+    counts = dict.fromkeys(('generated', 'already cached', 'failed', 'no reference needed'), 0)
+    for task in tasks:
+        task_started = time.monotonic()
+        outcome, failure = humanevalplus.warm_reference(task, directory)
+        counts[outcome] += 1
+        detail = ''
+        if failure is not None:
+            diagnostic = failure.get('stderr') or (failure.get('reference') or {}).get('stderr')
+            detail = f": {failure['status_reason']}"
+            if diagnostic:
+                detail += f' ({diagnostic.strip()})'
+        print(f"{task['id']}: {outcome} ({time.monotonic() - task_started:.3f}s){detail}", flush=True)
+    summary = ', '.join(f'{name}={count}' for name, count in counts.items())
+    print(f'Total: {summary}; wall={time.monotonic() - started:.3f}s')
+    return int(counts['failed'] > 0)
+
+
 def main():
     args = _parse_args()
+    if args.command == 'warm-cache':
+        return _warm_cache(args)
     if args.command == 'report':
         _report(args.path, args.format)
         return
@@ -454,4 +511,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

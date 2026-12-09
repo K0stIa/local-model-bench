@@ -95,6 +95,17 @@ def execution_status(*, passed, returncode, timeout, stderr, wall_s=None, cpu_li
     return Status.RUNTIME_ERROR
 
 
+def is_reference_failure(execution):
+    return ('reference' in execution or 'reference_status' in execution
+            or execution.get('status_reason') in ('reference_failed', 'reference_not_ready'))
+
+
+def candidate_execution(score):
+    """Read candidate evidence without attributing either trace format's reference exits to it."""
+    execution = score.get('execution') or {}
+    return {} if is_reference_failure(execution) else execution
+
+
 def result_status(row):
     """Read a recorded status or infer it from fields available in legacy JSONL."""
     score = row.get('score', {})
@@ -109,7 +120,9 @@ def result_status(row):
         return Status.TRUNCATED
     if score.get('functional_pass'):
         return Status.PASS
-    execution = score.get('execution', {})
+    execution = score.get('execution') or {}
+    if is_reference_failure(execution):
+        return Status.INFRA_ERROR
     cpu_limit_s = execution.get('cpu_limit_s')
     if cpu_limit_s is None and 'input_cases' in score:
         cpu_limit_s = HUMANEVALPLUS_CPU_LIMIT_S

@@ -17,7 +17,6 @@ from unittest.mock import patch
 from bench import bfcl, bfcl_regrade
 from bench.__main__ import main as bench_main
 
-
 def native_message(calls):
     return {'role': 'assistant', 'content': 'No suitable function.' if not calls else None,
             'tool_calls': [{'type': 'function', 'function': {'name': n, 'arguments': json.dumps(a)}}
@@ -59,6 +58,80 @@ class BFCLTests(unittest.TestCase):
         self.assertEqual(len({t['id'] for t in tasks}), 100)
         self.assertEqual({c: sum(t['category'] == c for t in tasks) for c in bfcl.CATEGORIES}, dict.fromkeys(bfcl.CATEGORIES, 20))
         self.assertEqual(tasks, bfcl.load())
+
+    def test_shipped_schemas_have_items_for_every_array(self):
+        # subset.jsonl ships exactly 100 tasks, so selecting 100 with seed 42 checks the same tasks.
+        tasks = bfcl.load()
+        self.assertEqual(len(tasks), 100)
+        functions = [(task['id'], function) for task in tasks
+                     for function in task['source']['question']['function']]
+        self.assertEqual(len(functions), 175)
+        for task_id, function in functions:
+            for param, schema in function['parameters']['properties'].items():
+                if schema['type'] in ('array', 'tuple'):
+                    with self.subTest(task=task_id, function=function['name'], param=param):
+                        self.assertIsInstance(schema.get('items'), dict)
+                        self.assertIn('type', schema['items'])
+
+    def test_multiple_checks_count_before_unadvertised_name(self):
+        task = fixture_task([{'f.original': {}}], {}, [], 'multiple', name='f.original')
+        task['name_mapping'] = {'f_original': 'f.original'}
+        for names, label in (
+            (['f.original'], 'simple_function_checker:wrong_func_name'),
+            (['f.original', 'f_original'], 'multiple_function_checker:wrong_count'),
+            (['f_original', 'f.original'], 'multiple_function_checker:wrong_count'),
+        ):
+            with self.subTest(names=names):
+                score = bfcl.grade(task, native_message([(name, {}) for name in names]))
+                self.assertEqual(score['status'], 'wrong_answer')
+                self.assertFalse(score['functional_pass'])
+                self.assertEqual(score['official_ast_error']['type'], label)
+                if names == ['f.original']:
+                    self.assertFalse(score['adapted_pass'])
+
+    def test_missing_array_items_is_explicit_task_data_failure(self):
+        for schema in ({'type': 'array'}, {'type': 'tuple'},
+                       {'type': 'array', 'items': {}}, {'type': 'tuple', 'items': None}):
+            with self.subTest(schema=schema):
+                task = fixture_task([{'f': {'x': [[1]]}}], {'x': schema}, ['x'], 'parallel')
+                score = bfcl.grade(task, native_message([('f', {'x': [1]})]))
+                self.assertFalse(score['functional_pass'])
+                self.assertEqual(score['status'], 'infra_error')
+                self.assertEqual(score['official_ast_error']['type'], 'task_data_error:missing_array_items')
+                self.assertIn("'x'", score['official_ast_error']['details'][0])
+                self.assertEqual(score['status_reason'], 'missing_array_items')
+
+    def test_unused_and_nested_schemas_do_not_access_items(self):
+        task = fixture_task([{'f': {'x': [[[1]]], 'optional': ['']}}], {
+            'x': {'type': 'array', 'items': {'type': 'tuple'}},
+            'optional': {'type': 'tuple'},
+        }, ['x'], 'multiple')
+        task['source']['question']['function'].extend(
+            fixture_task([], {'x': {'type': 'array'}}, ['x'], name='unused')['source']['question']['function'])
+        score = bfcl.grade(task, native_message([('f', {'x': [[1]]})]))
+        self.assertTrue(score['functional_pass'], score)
+        self.assertNotIn('status_reason', score)
+
+    def test_missing_source_has_distinct_status_reason(self):
+        score = bfcl.grade({'category': 'simple_python'}, native_message([('f', {})]))
+        self.assertEqual(score['status'], 'infra_error')
+        self.assertEqual(score['status_reason'], 'task_data_error')
+
+    def test_parallel_unadvertised_name_uses_upstream_outer_error(self):
+        for category in ('parallel', 'parallel_multiple'):
+            with self.subTest(category=category):
+                task = fixture_task([{'f.original': {'x': [1]}}], {'x': {'type': 'integer'}},
+                                    ['x'], category, 'f.original')
+                task['name_mapping'] = {'f_original': 'f.original'}
+                for name in ('unknown', 'f.original'):
+                    score = bfcl.grade(task, native_message([(name, {'x': 1})]))
+                    self.assertEqual(score['status'], 'wrong_answer')
+                    self.assertEqual(score['official_ast_error']['type'],
+                                     'parallel_function_checker_no_order:cannot_find_match')
+                    self.assertFalse(score['adapted_pass'])
+                score = bfcl.grade(task, native_message([('unknown', {}), ('f_original', {'x': 1})]))
+                self.assertEqual(score['official_ast_error']['type'],
+                                 'parallel_function_checker_no_order:wrong_count')
 
     def test_alternatives_optional_and_extra(self):
         task = fixture_task([{'area': {'base': [10], 'unit': ['', 'meters'], 'label': ['A']}}],
@@ -188,14 +261,16 @@ class BFCLTests(unittest.TestCase):
 
     def test_irrelevance_decode_rule_empty_string_passes_and_empty_object_is_a_call(self):
         task = fixture_task([], {}, [], 'irrelevance')
-        for arguments, passes in (('', True), ('{}', False), ('   ', True), ('null', False)):
+        for arguments, passes in (('', True), ('{}', False), ('   ', True), ('null', True)):
             with self.subTest(arguments=arguments):
                 message = native_message([('f', {})])
                 message['tool_calls'][0]['function']['arguments'] = arguments
                 score = bfcl.grade(task, message)
                 self.assertEqual(score['official_ast_pass'], passes, score)
-                if passes:
+                if not arguments.strip():
                     self.assertEqual(score['official_ast_note'], 'undecodable_arguments_counted_as_no_call')
+                elif arguments == 'null':
+                    self.assertEqual(score['official_ast_note'], 'non_object_arguments_counted_as_no_call')
                 else:
                     self.assertNotIn('official_ast_note', score)
         for arguments in ('[' * 100000, '{"x": ' + '1' * 5000 + '}'):  # any json.loads exception
@@ -298,7 +373,7 @@ class BFCLFixtureTests(unittest.TestCase):
         for task in bfcl.load():
             self.assertIn('hypothetical', task.get('system', ''))
             self.assertIn('never executed', task.get('system', ''))
-            self.assertEqual(task.get('protocol'), 'bfcl-native-tool-calls-ast-v2')
+            self.assertEqual(task.get('protocol'), 'bfcl-native-tool-calls-ast-v3')
 
     def test_official_ast_accepts_all_100_native_reference_messages(self):
         for task in bfcl.load():
@@ -409,6 +484,27 @@ class BFCLMessageShapeTests(unittest.TestCase):
 
 
 class BFCLRunTests(unittest.TestCase):
+    def test_missing_array_items_stops_unattended_bench_run(self):
+        task = fixture_task([{'f': {'x': [[1]]}}], {'x': {'type': 'array'}}, ['x'])
+        tasks = [dict(task, id=f'fixture-{i}', kind='bfcl', protocol=bfcl.PROTOCOL, messages=[])
+                 for i in range(2)]
+        response = {'choices': [{'message': native_message([('f', {'x': [1]})]), 'finish_reason': 'stop'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'run.jsonl'
+            args = ['bench', 'run', '--endpoint', 'http://127.0.0.1/v1', '--model', 'fixture',
+                    '--suite', 'bfcl', '--limit', '2', '--profile', 'profiles/native-default.json',
+                    '--output', str(output)]
+            with (patch.object(sys, 'argv', args), patch('bench.bfcl.load', return_value=tasks),
+                  patch('bench.__main__.ensure_idle', return_value=None),
+                  patch('bench.__main__.complete', return_value=response) as complete,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                bench_main()
+            complete.assert_called_once()
+            _, result, stop = map(json.loads, output.read_text().splitlines())
+        self.assertEqual(result['score']['status'], 'infra_error')
+        self.assertEqual(result['score']['status_reason'], 'missing_array_items')
+        self.assertEqual(stop['reason'], 'error_requires_inspection')
+
     def test_bench_run_stores_raw_verdicts_and_preserves_length_override(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
         message = native_message([('predict_house_price', {
@@ -428,7 +524,7 @@ class BFCLRunTests(unittest.TestCase):
                     bench_main()
                 manifest, result = map(json.loads, output.read_text().splitlines())
                 score = result['score']
-                self.assertEqual(manifest['protocol'], 'bfcl-native-tool-calls-ast-v2')
+                self.assertEqual(manifest['protocol'], 'bfcl-native-tool-calls-ast-v3')
                 self.assertEqual(score['protocol'], manifest['protocol'])
                 self.assertTrue(score['official_ast_pass'])
                 self.assertFalse(score['adapted_pass'])
@@ -504,23 +600,25 @@ class BFCLUpstreamParityTests(unittest.TestCase):
         rng = random.Random(294)
         cases = []
         for category in bfcl.CATEGORIES:
+            if category == 'irrelevance':
+                continue
             for task in rng.sample([t for t in tasks if t['category'] == category], 2):
                 names = task['name_mapping']
                 calls = reference_message(task)['tool_calls']
-                if calls:
-                    variants = [calls, calls[::-1], calls[:-1], calls + calls[:1]]
-                    first_name = calls[0]['function']['name']
-                    other_name = next((name for name in names if name != first_name), None)
-                    if other_name is not None:
-                        wrong = native_message([(other_name, {})])['tool_calls']
-                        variants.append(wrong + calls[1:])
-                    bad_args = copy.deepcopy(calls)
-                    args = json.loads(bad_args[0]['function']['arguments'])
-                    args['unexpected_parameter'] = 1
-                    bad_args[0]['function']['arguments'] = json.dumps(args)
-                    variants.append(bad_args)
-                else:
-                    variants = [calls, native_message([(next(iter(names)), {})])['tool_calls']]
+                variants = [calls, calls[::-1], calls[:-1], calls + calls[:1]]
+                first_name = calls[0]['function']['name']
+                other_name = next((name for name in names if name != first_name), None)
+                if other_name is not None:
+                    wrong = native_message([(other_name, {})])['tool_calls']
+                    variants.append(wrong + calls[1:])
+                if 'parallel' in category:
+                    unknown = native_message([('unadvertised_fixture_tool', {})])['tool_calls']
+                    variants.extend((unknown + calls[1:], unknown + calls))
+                bad_args = copy.deepcopy(calls)
+                args = json.loads(bad_args[0]['function']['arguments'])
+                args['unexpected_parameter'] = 1
+                bad_args[0]['function']['arguments'] = json.dumps(args)
+                variants.append(bad_args)
                 cases.append((task, variants))
 
         properties = {'count': {'type': 'integer'}, 'weight': {'type': 'float'}, 'flag': {'type': 'boolean'},
@@ -543,20 +641,37 @@ class BFCLUpstreamParityTests(unittest.TestCase):
             category = task['category']
             for index, variant in enumerate(variants):
                 with self.subTest(task=task['id'], variant=index):
-                    decoded = [{task['name_mapping'][function['name']]: json.loads(function['arguments'])}
+                    decoded = [{task['name_mapping'].get(function['name'], function['name']):
+                                json.loads(function['arguments'])}
                                for function in (call['function'] for call in variant)]
-                    if category == 'irrelevance':
-                        # Upstream eval_runner._evaluate_single_relevance_entry: irrelevance
-                        # passes iff decoding yields no call. Undecodable arguments are
-                        # covered by test_irrelevance_follows_upstream_decode_rule.
-                        expected = not decoded
-                    else:
-                        expected = upstream['ast_checker'](
-                            source['question']['function'], decoded, source['ground_truth'],
-                            upstream['Language'].PYTHON, category, 'fixture',
-                        )['valid']
+                    expected = upstream['ast_checker'](
+                        source['question']['function'], decoded, source['ground_truth'],
+                        upstream['Language'].PYTHON, category, 'fixture',
+                    )
                     actual = bfcl.grade(task, dict(native_message([]), tool_calls=variant))
-                    self.assertEqual(actual['official_ast_pass'], expected, actual)
+                    self.assertEqual(actual['official_ast_pass'], expected['valid'], actual)
+                    if any(call['function']['name'] not in task['name_mapping'] for call in variant):
+                        self.assertEqual(actual['official_ast_error']['type'], expected['error_type'])
+
+        task = fixture_task([{'f': {'optional': ['', [1]], 'nested': [[[1]]]}}], {
+            'optional': {'type': 'array'},
+            'nested': {'type': 'array', 'items': {'type': 'tuple'}},
+        }, ['nested'])
+        source = task['source']
+
+        def check_upstream(args):
+            return upstream['ast_checker'](source['question']['function'], [{'f': args}],
+                                           source['ground_truth'], upstream['Language'].PYTHON,
+                                           'simple_python', 'fixture')
+
+        omitted = {'nested': [[1]]}
+        self.assertTrue(check_upstream(omitted)['valid'])
+        self.assertTrue(bfcl.grade(task, native_message([('f', omitted)]))['official_ast_pass'])
+        supplied = dict(omitted, optional=[1])
+        with self.assertRaisesRegex(KeyError, 'items'):
+            check_upstream(supplied)
+        self.assertEqual(bfcl.grade(task, native_message([('f', supplied)]))['status_reason'],
+                         'missing_array_items')
 
 
 class BFCLRegradeTests(unittest.TestCase):
@@ -609,7 +724,7 @@ class BFCLRegradeTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('| fixture | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |', run.stdout)
 
-    def test_regrade_counts_v2_recorded_official_ast_drift_separately(self):
+    def test_regrade_counts_v2_and_v3_recorded_official_ast_drift_separately(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
         row = {'type': 'result', 'task': task['id'], 'model': 'fixture',
                'response': {'choices': [{'message': reference_message(task)}]}}
@@ -619,7 +734,7 @@ class BFCLRegradeTests(unittest.TestCase):
 
         run = self.run_regrade(
             [result(0, official_ast_pass=False),
-             result(1, protocol=bfcl.PROTOCOL, official_ast_pass=False)],
+             result(1, protocol='bfcl-native-tool-calls-ast-v2', official_ast_pass=False)],
             [{'type': 'manifest', 'protocol': bfcl.PROTOCOL},
              result(2, official_ast_pass=False), result(2, official_ast_pass=False),
              result(3, official_ast_pass=True), result(4), result(5, official_ast_pass=0),
@@ -644,15 +759,30 @@ class BFCLRegradeTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('No BFCL results', run.stderr)
 
-    def test_regrade_v2_without_adapted_pass_recomputes_adapted_verdict(self):
+    def test_regrade_reports_both_no_call_notes(self):
+        task = next(t for t in bfcl.load() if t['category'] == 'irrelevance')
+        rows = []
+        for repeat, arguments in enumerate(('bad JSON', 'null')):
+            message = native_message([('f', {})])
+            message['tool_calls'][0]['function']['arguments'] = arguments
+            rows.append({'type': 'result', 'task': task['id'], 'model': 'fixture', 'repeat': repeat,
+                         'response': {'choices': [{'message': message}]},
+                         'score': {'functional_pass': False}})
+        run = self.run_regrade(rows)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(bfcl.UNDECODABLE_NOTE, run.stdout)
+        self.assertIn(bfcl.NON_OBJECT_NOTE, run.stdout)
+
+    def test_regrade_ast_without_adapted_pass_recomputes_adapted_verdict(self):
         task = next(t for t in bfcl.load() if t['id'] == 'bfcl_simple_python_110')
         name, args = reference_calls(task)[0]
         message = native_message([(name, dict(args, location='SAN-FRANCISCO'))])
         row = {'type': 'result', 'task': task['id'], 'model': 'fixture', 'repeat': 0,
                'response': {'choices': [{'message': message}]},
                'score': {'functional_pass': True}}
-        for manifest, score in (({'protocol': bfcl.PROTOCOL}, {}),
-                                ({}, {'protocol': bfcl.PROTOCOL})):
+        protocols = ('bfcl-native-tool-calls-ast-v2', 'bfcl-native-tool-calls-ast-v3')
+        for manifest, score in [(m, s) for version in protocols
+                                for m, s in (({'protocol': version}, {}), ({}, {'protocol': version}))]:
             with self.subTest(manifest=manifest, score=score):
                 run = self.run_regrade([dict(manifest, type='manifest'),
                                         dict(row, score=dict(row['score'], **score))])

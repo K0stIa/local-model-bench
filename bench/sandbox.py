@@ -3,7 +3,7 @@
 This is a local defense-in-depth test sandbox, not a VM or a claim that an
 unpatched host kernel is safe against arbitrary hostile machine code.
 """
-import os, pathlib, resource, shutil, signal, subprocess, tempfile, time, secrets, sysconfig, functools
+import os, pathlib, re, resource, shutil, signal, subprocess, tempfile, time, secrets, sysconfig, functools
 from selectors import DefaultSelector, EVENT_READ
 
 from .status import KILL_CODES, Status, execution_status
@@ -11,6 +11,78 @@ from .status import KILL_CODES, Status, execution_status
 # The trusted HumanEval+ reference uses stdout to return compressed data.
 # Normal grading keeps its existing file-backed stdout and limits.
 REFERENCE_CAPTURE_LIMIT = 128 * 1024**2
+OTHER_STDOUT_LIMIT = 1024**2
+_BASE64_BYTES = re.compile(rb'[A-Za-z0-9+/=]*')
+_BASE64_PAYLOAD = re.compile(rb'[A-Za-z0-9+/]+={0,2}')
+
+
+class _CandidateCapture:
+    def __init__(self, prefix):
+        self.prefix = prefix
+        self.chunks = bytearray()
+        self.diagnostics = bytearray()
+        self.pending = bytearray()
+        self.noise = False
+        self.separator = False
+
+    def _diagnose(self, data):
+        remaining = OTHER_STDOUT_LIMIT - len(self.diagnostics)
+        self.diagnostics.extend(data[:remaining])
+        if len(data) > remaining:
+            raise ValueError('candidate diagnostics exceed stdout limit')
+
+    def extend(self, data):
+        fields = data.split(b'\n')
+        for index, field in enumerate(fields):
+            ended = index < len(fields) - 1
+            if not self.noise:
+                # A malformed chunk can buffer up to 128 MiB before reclassification as noise hits the 1 MiB cap.
+                offset = max(0, len(self.prefix) - len(self.pending))
+                self.pending.extend(field)
+                if (not self.pending.startswith(self.prefix[:len(self.pending)])
+                        or not _BASE64_BYTES.fullmatch(field, min(offset, len(field)))):
+                    self.noise = True
+                    self._flush_separator()
+                    self._diagnose(self.pending)
+                    self.pending.clear()
+                elif (ended and (len(self.pending) - len(self.prefix)) % 4 == 0
+                      and _BASE64_PAYLOAD.fullmatch(self.pending, len(self.prefix))):
+                    if len(self.chunks) + len(self.pending) + 1 > REFERENCE_CAPTURE_LIMIT:
+                        raise ValueError('candidate chunks exceed capture limit')
+                    self.chunks.extend(self.pending)
+                    self.chunks.append(10)
+                    self.pending.clear()
+                    self.separator = False
+                    continue
+                elif len(self.chunks) + len(self.pending) > REFERENCE_CAPTURE_LIMIT:
+                    raise ValueError('candidate chunks exceed capture limit')
+            else:
+                self._diagnose(field)
+            if ended:
+                self._flush_separator()
+                if self.noise or self.pending:
+                    self._diagnose(self.pending)
+                    self._diagnose(b'\n')
+                else:
+                    # An empty line immediately before a chunk is its framing.
+                    self.separator = True
+                self.pending.clear()
+                self.noise = False
+
+    def _flush_separator(self):
+        if self.separator:
+            self._diagnose(b'\n')
+            self.separator = False
+
+    def finish(self):
+        # A killed producer can leave a large, incomplete chunk on the pipe.
+        # Finishing capture must preserve the process outcome.
+        if not self.pending.startswith(self.prefix):
+            remaining = OTHER_STDOUT_LIMIT - len(self.diagnostics)
+            suffix = (b'\n' if self.separator else b'') + self.pending
+            self.diagnostics.extend(suffix[:remaining])
+        self.separator = False
+        self.pending.clear()
 
 
 def _read_reference_stdout(pipe, output, deadline):
@@ -21,7 +93,7 @@ def _read_reference_stdout(pipe, output, deadline):
             if not chunk:
                 return
             output.extend(chunk)
-            if len(output) > REFERENCE_CAPTURE_LIMIT:
+            if isinstance(output, bytearray) and len(output) > REFERENCE_CAPTURE_LIMIT:
                 raise ValueError('reference output exceeds capture limit')
             if time.monotonic() >= deadline:
                 break
@@ -36,12 +108,14 @@ def _limits(cpu_seconds=5, memory_mib=512):
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
 def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready=None,
-            capture_reference=False, capture_failure=(Status.INFRA_ERROR, 'reference_failed'), files=None):
+            capture_reference=False, capture_failure=(Status.INFRA_ERROR, 'reference_failed'),
+            files=None, candidate_chunk_prefix=None):
     """Execute code and report the outcome, including any reference setup failure.
 
     With capture_reference the whole stdout is returned as captured_stdout (bounded); exceeding
-    the bound is reported as capture_failure (status, reason). `files` maps plain names to bytes
-    that appear read-only as /work/<name>.
+    the bound is reported as capture_failure (status, reason). With candidate_chunk_prefix,
+    captured_stdout holds only chunk records and other stdout has its own limit. `files` maps
+    plain names to bytes that appear read-only as /work/<name>.
     """
     if type(memory_mib) is not int or not 128 <= memory_mib <= 1024:
         raise ValueError("Memory limit must be an integer from 128 to 1024 MiB")
@@ -74,12 +148,21 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
                     '/usr/bin/python3','-I','-B','/work/candidate.py']
         start=time.monotonic(); timed_out=False
         captured = bytearray() if capture_reference else None
+        candidate_capture = (_CandidateCapture(candidate_chunk_prefix)
+                             if capture_reference and candidate_chunk_prefix else None)
         capture_error = None
         with open(p/'stdout','wb') as out,open(p/'stderr','wb') as err:
             proc=subprocess.Popen(command,stdout=subprocess.PIPE if capture_reference else out,stderr=err,preexec_fn=functools.partial(_limits,cpu_seconds,memory_mib),start_new_session=True)
             try:
                 if capture_reference:
-                    _read_reference_stdout(proc.stdout, captured, start + timeout)
+                    try:
+                        _read_reference_stdout(proc.stdout, candidate_capture or captured, start + timeout)
+                    except subprocess.TimeoutExpired:
+                        if candidate_capture is not None:
+                            candidate_capture.finish()
+                        raise
+                    if candidate_capture is not None:
+                        candidate_capture.finish()
                     # The capture helper raises on timeout; only EOF gets reaping grace.
                     proc.wait(timeout=max(1.0, start + timeout - time.monotonic()))
                 else:
@@ -99,25 +182,35 @@ def execute(source, timeout=8, cpu_seconds=5, memory_mib=512, *, reference_ready
                 if capture_reference:
                     proc.stdout.close()
         stderr=(p/'stderr').read_bytes()[-16000:].decode(errors='replace')
-        if capture_reference:
-            stdout = captured[:16000].decode(errors='replace')
-            has_marker = marker.encode() in captured
+        if candidate_capture is not None:
+            captured = candidate_capture.chunks
+            diagnostic = candidate_capture.diagnostics
+            stdout = diagnostic[:16000].decode(errors='replace')
+            has_marker = marker.encode() in diagnostic
+            has_started = started.encode() in diagnostic
+            ready = reference_ready is None or reference_ready.encode() in diagnostic.split(b'\n')
         else:
-            stdout = (p/'stdout').read_text(errors='replace')
-            has_marker = marker in stdout
+            if capture_reference:
+                stdout = captured[:16000].decode(errors='replace')
+                has_marker = marker.encode() in captured
+            else:
+                stdout = (p/'stdout').read_text(errors='replace')
+                has_marker = marker in stdout
+            has_started = started in stdout
+            ready = reference_ready is None or reference_ready in stdout.splitlines()
         result = {'returncode': proc.returncode, 'timeout': timed_out,
                   'wall_s': round(time.monotonic()-start, 4),
                   'cpu_limit_s': cpu_seconds,
                   'stdout': stdout[:16000], 'stderr': stderr}
         if reference_ready is not None:
-            result['reference_ready'] = reference_ready in stdout.splitlines()
+            result['reference_ready'] = ready
         if capture_reference:
             result['captured_stdout'] = captured
         if isinstance(capture_error, OSError):
             result.update(status=Status.INFRA_ERROR, status_reason='capture_failed', stderr=str(capture_error))
         elif capture_error is not None:
             result.update(status=capture_failure[0], status_reason=capture_failure[1], stderr=str(capture_error))
-        elif started not in stdout:
+        elif not has_started:
             result.update(status=Status.INFRA_ERROR, status_reason='sandbox_not_started')
         elif result.get('reference_ready') is False:
             result.update(status=Status.INFRA_ERROR, status_reason='reference_not_ready')

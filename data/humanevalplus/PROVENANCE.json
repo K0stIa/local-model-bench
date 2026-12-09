@@ -8,7 +8,7 @@
   "license_source": "https://github.com/evalplus/evalplus/blob/v0.3.1/LICENSE",
   "license_sha256": "fcc1f77fe5443b21bfc4dfcc3d66f7654f599b91582df771850e5e876986a103",
   "upstream_evaluator_reference": "v0.3.1",
-  "protocol": "humanevalplus-full-inputs-chat-differential-v2",
+  "protocol": "humanevalplus-full-inputs-chat-differential-v3",
   "input_cases": 124253,
   "limits": {
     "cpu_seconds": 60,

@@ -8,6 +8,7 @@ import hashlib
 import io
 import math
 import os
+import signal
 import subprocess
 from pathlib import Path
 import struct
@@ -89,12 +90,75 @@ def reference_calls(execute):
 
 class ReferenceCacheTests(unittest.TestCase):
     def setUp(self):
+        versions = patch.object(humanevalplus, '_sandbox_versions', return_value=('3.12.0', '2.0.0'))
+        versions.start()
+        self.addCleanup(versions.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.cache = Path(directory.name)
         environment = patch.dict(os.environ, {'BENCH_HUMANEVALPLUS_CACHE_DIR': str(self.cache)})
         environment.start()
         self.addCleanup(environment.stop)
+
+    def test_builtin_subclasses_pass_real_encoder_and_fixture_judge(self):
+        cases = [
+            ('Counter(a=x)', "{'a': x}"),
+            ("defaultdict(int, a=x)", "{'a': x}"),
+            ('OrderedDict(a=x)', "{'a': x}"),
+            ("namedtuple('Pair', 'first second')(x, x)", '(x, x)'),
+        ]
+        cases.extend((f'Sub({value})', value) for value in (
+            'str(x)', 'int(x)', 'float(x)', '[x]', '{x: x}', '(x,)',
+            '{x}', 'frozenset([x])', 'bytes([x])',
+        ))
+        bases = ['str', 'int', 'float', 'list', 'dict', 'tuple', 'set', 'frozenset', 'bytes']
+        for index, (actual, expected) in enumerate(cases):
+            with self.subTest(actual=actual):
+                setup = 'from collections import Counter, defaultdict, OrderedDict, namedtuple\n'
+                if index >= 4:
+                    setup += f'''class Sub({bases[index - 4]}):
+    def explode(self, *args):
+        raise AssertionError('subclass override invoked')
+    __iter__ = __eq__ = __str__ = __int__ = __float__ = items = hex = explode
+'''
+                source = setup + f'def solve(x): return [{{"nested": {actual}}}, True]'
+                fixture = task(f'    return [{{"nested": {expected}}}, True]\n')
+                fixture['id'] = f'HumanEval/subclass-{index}'
+                with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+                    score = humanevalplus.grade(fixture, {'content': source})
+                self.assertEqual(score['status'], 'pass', score)
+
+    def test_normalization_failure_yields_unsupported_and_wrong_answer(self):
+        source = 'def solve(x):\n    out = []\n    out.append(out)\n    return out'
+        with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
+            score = humanevalplus.grade(task(), {'content': source})
+        self.assertEqual(score['status'], 'wrong_answer')
+
+    def test_grade_tightens_owned_cache_once_and_preserves_group_read(self):
+        answer = {'content': 'def solve(x): return x + 1'}
+        self.cache.chmod(0o775)
+        with (patch.object(humanevalplus, 'execute', side_effect=run_fixture),
+              contextlib.redirect_stderr(io.StringIO()) as warning):
+            for _ in range(2):
+                self.assertEqual(humanevalplus.grade(task(), answer)['status'], 'pass')
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(warning.getvalue().splitlines(), [
+            f'warning: tightened cache directory {self.cache} from 0775 to 0755',
+        ])
+
+    def test_grade_rejects_nonowner_cache_before_reference_work(self):
+        owner = self.cache.stat().st_uid
+        for mode in (0o755, 0o775, 0o777):
+            with self.subTest(mode=mode):
+                self.cache.chmod(mode)
+                with (patch.object(os, 'getuid', return_value=owner + 1),
+                      patch.object(humanevalplus, 'execute') as execute):
+                    score = humanevalplus.grade(task(), {'content': 'def solve(x): return x + 1'})
+                execute.assert_not_called()
+                self.assertEqual(score['status'], 'infra_error')
+                self.assertEqual(score['execution']['status_reason'], 'reference_not_ready')
+                self.assertIn('not owned by the current user', score['execution']['stderr'])
+                self.assertEqual(self.cache.stat().st_mode & 0o777, mode)
 
     def test_reference_failure_is_infrastructure_and_never_runs_candidate(self):
         failure = {'status': 'timeout_cpu', 'passed': False, 'stderr': ''}
@@ -158,9 +222,9 @@ class ReferenceCacheTests(unittest.TestCase):
         self.assertNotEqual(initial['reference_cache_key'], codec_changed['reference_cache_key'])
 
     def test_unsupported_reference_value_types_are_reference_failures(self):
-        fixture = task('    return {x}\n')
+        fixture = task('    return complex(x)\n')
         with patch.object(humanevalplus, 'execute', side_effect=run_fixture):
-            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return {x}'})
+            score = humanevalplus.grade(fixture, {'content': 'def solve(x): return complex(x)'})
         self.assertEqual(score['status'], 'infra_error')
         self.assertFalse(score['functional_pass'])
 
@@ -261,6 +325,21 @@ class ReferenceCacheTests(unittest.TestCase):
         expected = execute.call_args.kwargs['files']['expected.gz']
         self.assertEqual(score['reference_payload_sha256'], hashlib.sha256(expected).hexdigest())
         self.assertEqual(list(self.cache.glob('*.ref')), [])
+
+    def test_reference_outputs_reports_cache_hit_only_after_successful_write(self):
+        serialized_inputs = b'fixture inputs'
+        key = 'fixture'
+        payload = b'validated payload'
+        with (patch.object(humanevalplus, '_generate_reference', return_value=(payload, None)) as generate,
+              patch.object(humanevalplus, '_read_cache', side_effect=[None, None, None, None, payload]),
+              patch.object(humanevalplus, '_write_cache', side_effect=[OSError('disk full'), None])):
+            def outputs():
+                return humanevalplus._reference_outputs({}, serialized_inputs, 1, key, self.cache)
+
+            self.assertEqual(outputs(), (payload, None, False))
+            self.assertEqual(outputs(), (payload, None, False))
+            self.assertEqual(outputs(), (payload, None, True))
+        self.assertEqual(generate.call_count, 2)
 
     def test_cache_hit_needs_no_writable_lock_but_cache_miss_does(self):
         answer = {'content': 'def solve(x): return x + 1'}
@@ -500,11 +579,106 @@ class FullReferenceVerificationTests(unittest.TestCase):
         self.assertEqual(failures, [219, 277, 285, 499, 716, 750, 794])
 
 
+class CandidateCaptureTests(unittest.TestCase):
+    def test_partial_chunk_preserves_wall_cpu_and_oom_status(self):
+        for returncode, wall_timeout, stderr, expected in (
+            (-signal.SIGKILL, True, b'', 'timeout_wall'),
+            (-signal.SIGXCPU, False, b'', 'timeout_cpu'),
+            (-signal.SIGKILL, False, b'  File "candidate", line 1\nMemoryError\n', 'oom'),
+        ):
+            with self.subTest(expected=expected):
+                prefix = humanevalplus.CANDIDATE_PAYLOAD
+
+                def launch(command, **kwargs):
+                    import re
+                    source = Path(command[command.index('/work/candidate.py') - 1]).read_text()
+                    started = re.search(r'BENCH_STARTED_[0-9a-f]+', source)[0].encode()
+                    kwargs['stderr'].write(stderr)
+                    kwargs['stderr'].flush()
+                    return SimpleNamespace(
+                        stdout=io.BytesIO(started + b'\nREADY\n' + prefix + b'A' * (2**20 + 1)),
+                        wait=lambda **kwargs: returncode, returncode=returncode, pid=999,
+                    )
+
+                def read(pipe, capture, deadline):
+                    capture.extend(pipe.read())
+                    if wall_timeout:
+                        raise subprocess.TimeoutExpired('fixture', 0)
+
+                with (patch.object(sandbox.shutil, 'which', return_value='bwrap'),
+                      patch.object(sandbox.subprocess, 'Popen', side_effect=launch),
+                      patch.object(sandbox.os, 'killpg'),
+                      patch.object(sandbox, '_read_reference_stdout', side_effect=read)):
+                    result = sandbox.execute('pass', capture_reference=True,
+                                             candidate_chunk_prefix=prefix, reference_ready='READY')
+                self.assertEqual(result['status'], expected, result)
+                self.assertEqual(result['timeout'], wall_timeout)
+                self.assertEqual(result['captured_stdout'], b'')
+
+    def test_prefix_and_malformed_chunk_diagnostics_keep_newlines(self):
+        prefix = humanevalplus.CANDIDATE_PAYLOAD
+        for line in (b'C', b'CAND', prefix, prefix + b'A', prefix + b'====', prefix + b'!'):
+            for framing in (b'', b'\n'):
+                with self.subTest(line=line, framing=framing):
+                    capture = sandbox._CandidateCapture(prefix)
+                    capture.extend(line + b'\n' + framing + prefix[:4])
+                    capture.extend(prefix[4:] + b'YQ==\nnext diagnostic\n')
+                    capture.finish()
+                    self.assertEqual(capture.diagnostics, line + b'\nnext diagnostic\n')
+                    self.assertEqual(capture.chunks, prefix + b'YQ==\n')
+
+    def test_chunk_separators_do_not_hide_candidate_diagnostics(self):
+        prefix = humanevalplus.CANDIDATE_PAYLOAD
+        capture = sandbox._CandidateCapture(prefix)
+        capture.extend(b'ready\n\nhello')
+        for _ in range(16001):
+            capture.extend(b'\n' + prefix[:4])
+            capture.extend(prefix[4:] + b'YQ==\n')
+        capture.extend(b'late diagnostic\n')
+        capture.finish()
+        self.assertEqual(capture.diagnostics, b'ready\n\nhello\nlate diagnostic\n')
+        self.assertEqual(capture.chunks, (prefix + b'YQ==\n') * 16001)
+
+
 class ReferenceValueTests(unittest.TestCase):
+    def test_numpy_float_subclass_and_other_scalar_types_keep_numpy_tags(self):
+        class Generic:
+            __module__ = 'numpy'
+
+            def tobytes(self):
+                return b'\x00' * self.dtype.itemsize
+
+        for base, char, kind, dtype_str, size in (
+            (float, 'd', 'f', '<f8', 8), (int, 'i', 'i', '<i4', 4),
+        ):
+            dtype = SimpleNamespace(char=char, kind=kind, str=dtype_str, itemsize=size)
+            scalar = type('Scalar', (base, Generic), {'__module__': 'numpy', 'dtype': dtype})
+            numpy = SimpleNamespace(generic=Generic, dtype=lambda spec: dtype,
+                                    frombuffer=lambda raw, dtype: [scalar(0)])
+            with self.subTest(dtype=dtype_str), patch.dict(sys.modules, numpy=numpy):
+                packed = reference_values.encode(scalar(0))
+                self.assertIn(f'"numpy":["{char}","{dtype_str}"', packed)
+                self.assertIs(type(reference_values.decode(packed)), scalar)
+
     def test_lossless_nested_sequence_types_and_unbounded_ints(self):
         large = -(10 ** 5000)
         value = [None, True, 3, ('tuple', [large, b'bytes']), {(1,): {'float': ['a\x00é']}}]
         self.assertEqual(reference_values.decode(reference_values.encode(value)), value)
+
+    def test_normalizes_subclass_dict_keys_and_keeps_bool_type(self):
+        class Key(str):
+            def __str__(self):
+                raise AssertionError('key override invoked')
+
+        restored = reference_values.decode(reference_values.encode({Key('key'): True}))
+        self.assertIs(type(next(iter(restored))), str)
+        self.assertIs(restored['key'], True)
+
+    def test_numpy_arrays_stay_unsupported_instead_of_becoming_builtin_values(self):
+        array = type('ndarray', (), {'__module__': 'numpy'})
+        numpy = SimpleNamespace(ndarray=array, generic=type('generic', (), {}))
+        with patch.dict(sys.modules, numpy=numpy), self.assertRaises(TypeError):
+            reference_values.encode(array())
 
     def test_exact_float_bits_including_nan_payload_and_signed_zero(self):
         numbers = [0.0, -0.0, 1.2345678901234567, math.ulp(0.0), math.inf, -math.inf]
@@ -620,7 +794,8 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
             score = humanevalplus.grade(fixture, {'content': 'def solve(x): return x + 1'})
         self.assertEqual(score['status'], 'infra_error')
         self.assertEqual(score['execution']['status_reason'], 'reference_failed')
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1]['capture_reference'])
         self.assertTrue(list(self.cache.glob('*.ref')) == [])
 
     def test_reference_is_generated_in_its_own_sandbox_run(self):
@@ -628,14 +803,16 @@ class LiveHumanEvalPlusTests(unittest.TestCase):
         real = humanevalplus.execute
 
         def spy(source, **kwargs):
-            calls.append('candidate' if 'reference_ready' in kwargs else
-                         'reference' if kwargs.get('capture_reference') else 'judge')
+            phase = ('probe' if 'platform.python_version()' in source else
+                     'candidate' if 'reference_ready' in kwargs else
+                     'reference' if kwargs.get('capture_reference') else 'judge')
+            calls.append(phase)
             return real(source, **kwargs)
 
         with patch.object(humanevalplus, 'execute', side_effect=spy):
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
             self.grade(self.row['prompt'] + self.row['canonical_solution'])
-        self.assertEqual(calls, ['reference', 'candidate', 'judge', 'candidate', 'judge'])
+        self.assertEqual(calls, ['probe', 'reference', 'candidate', 'judge', 'candidate', 'judge'])
 
 
 class ReferenceCaptureTests(unittest.TestCase):

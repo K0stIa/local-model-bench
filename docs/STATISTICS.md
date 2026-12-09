@@ -209,8 +209,17 @@ the planned comparison so Holm uses the full set of pairs.
 
 ```sh
 python3 -m bench compare A.jsonl B.jsonl
-python3 -m bench compare A.jsonl B.jsonl C.jsonl --json
+python3 -m bench compare A.jsonl B.jsonl C.jsonl --family-size 3 --json
 ```
+
+Set `--family-size N` to the planned number of unordered file pairs (three
+pairs for three files). The guard checks only the pair count implied by the
+number of input files; it does not validate file identities, contents, or
+membership in the planned family. A mismatch exits with status 2. When the flag
+is omitted, Holm still uses all pairs from the supplied files, and human-readable
+output includes a note on stderr. JSON rows without a p-value record
+`family_size: null`; adjusted rows record the number of pairs. Each row records
+`family_size_source` (`explicit` with the flag, `implicit` without it).
 
 Each pair shows `b` (A alone passes), `c` (B alone passes), the exact `p`, the
 Holm-adjusted `p_holm`, and `Δ` (A minus B in percentage points). The command

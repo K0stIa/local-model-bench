@@ -12,7 +12,7 @@ if not __package__:
 from bench.client import DEFAULT_SAMPLING_SEED
 from bench.metrics import suite_efficiency
 from bench.reporting import pass_at_1_intervals
-from bench.status import status_metrics
+from bench.status import candidate_execution, status_metrics
 
 GROUPS={'coding':'code_','agents':'agent_','humaneval':'HumanEval/'}
 def distribution(values):
@@ -46,7 +46,7 @@ def summarize(rows):
             'strict': sum(bool(row.get('score', {}).get('strict_pass')) for row in selected),
             'length_finishes': sum(row.get('finish_reason') == 'length' for row in selected),
             'errors': sum('error' in row for row in selected),
-            'execution_timeouts': sum(bool(row.get('score', {}).get('execution', {}).get('timeout')) for row in selected),
+            'execution_timeouts': sum(bool(candidate_execution(row.get('score', {})).get('timeout')) for row in selected),
             'wall_seconds': distribution([row.get('wall_s') for row in selected]),
             'prefill_tokens_per_second': distribution([_response_number(row, 'timings', 'prompt_per_second') for row in selected]),
             'decode_tokens_per_second': distribution([_response_number(row, 'timings', 'predicted_per_second') for row in selected]),

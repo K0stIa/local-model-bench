@@ -14,7 +14,7 @@ from bench.client import build_body
 from bench.core import select_tasks
 from bench.metrics import suite_efficiency
 from bench.reporting import WILSON_NOTE, format_wilson_rate, pass_at_1_intervals, wilson_95_bounds
-from bench.status import Status, result_status, status_metrics
+from bench.status import Status, candidate_execution, result_status, status_metrics
 from bench.suites import load_suite
 
 MODELS = ('qwen35', 'gemma26', 'laguna', 'gptoss20', 'qwen27', 'gemma12')
@@ -54,6 +54,9 @@ def score_metrics(rows):
     return counts
 
 
+PROTOCOL_SUITE_NAMES = {'bfcl': 'BFCL', 'humanevalplus': 'HumanEval+'}
+
+
 def audit(root):
     models = {}
     for name in MODELS:
@@ -70,11 +73,12 @@ def audit(root):
                 assert manifest.get('selection_seed', 42) == 42
                 assert manifest.get('sampling_seeds', [42]) == [42]
                 protocol = manifest['protocol']
-                if suite == 'bfcl' and sources:
+                if suite in PROTOCOL_SUITE_NAMES and sources:
                     expected_protocol = sources[0]['protocol']
                     if protocol != expected_protocol:
+                        label = PROTOCOL_SUITE_NAMES[suite]
                         raise AssertionError(
-                            f'{name}: mixed BFCL protocols in {path.name}: {expected_protocol!r} and {protocol!r}')
+                            f'{name}: mixed {label} protocols in {path.name}: {expected_protocol!r} and {protocol!r}')
                 runtime, profile = manifest['runtime_manifest'], manifest['profile']
                 expected_profile = ({'temperature': 0, 'seed': 42, 'max_tokens': 4096, 'reasoning_effort': 'low'}
                                     if name == 'gptoss20' else {'temperature': 0, 'seed': 42, 'max_tokens': 2048, 'chat_template_kwargs': {'enable_thinking': False}})
@@ -114,7 +118,7 @@ def audit(root):
             failed = {r['task']: result_status(r) for r in results if not r['score']['functional_pass']}
             resource_exits = []
             for row in results:
-                execution = row['score'].get('execution', {})
+                execution = candidate_execution(row['score'])
                 if execution.get('returncode') not in (None, 0, 1):
                     resource_exits.append({
                         'task': row['task'], 'status': result_status(row),
@@ -142,12 +146,16 @@ def audit(root):
             'bfcl_common_60': sum(suites['bfcl']['categories'][c]['functional'] for c in ('simple_python', 'multiple', 'irrelevance')),
             **suite_efficiency(all_rows),
         }
+    for suite in SUITES:
+        if suite not in PROTOCOL_SUITE_NAMES:
+            continue
+        label = PROTOCOL_SUITE_NAMES[suite]
+        protocols = {model['suites'][suite]['provenance'][0]['protocol'] for model in models.values()}
+        if len(protocols) != 1:
+            raise ValueError(f'Models use different {label} protocols: ' + ', '.join(sorted(protocols)))
     protocols = {model['bfcl_protocol'] for model in models.values()}
-    if len(protocols) != 1:
-        # Adapted and official-AST BFCL verdicts are not comparable side by side.
-        raise ValueError('Models use different BFCL protocols: ' + ', '.join(sorted(protocols)))
     return {'completed_models': list(MODELS), 'pending_models': [], 'full_attempts': 1776,
-            'protocol': (BFCL_AST_LABEL if protocols == {bfcl.PROTOCOL} else ADAPTED_LABEL),
+            'protocol': (BFCL_AST_LABEL if protocols and protocols <= bfcl.AST_PROTOCOLS else ADAPTED_LABEL),
             'raw_traces_published': False, 'models': models}
 
 ADAPTED_LABEL = 'adapted public/synthetic; not official leaderboard scores'

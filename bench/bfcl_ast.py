@@ -5,8 +5,9 @@
 # Upstream file SHA256: 2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538
 # Source pin recorded in data/bfcl/PROVENANCE.json.
 # Adapted Python-only port for decoded single-turn calls with original names.
-# Omits Java/JavaScript conversion and model-specific name handling. Adds a
-# no-call irrelevance branch and a guard for malformed dictionary items, and
+# Omits Java/JavaScript conversion and model-specific name handling.
+# modified: Adds a no-call irrelevance branch, a guard for malformed dictionary
+# items, and a MissingArrayItems guard for array/tuple parameter schemas. It
 # rewrites diagnostics, limiting failures to one error entry. Lookup of a
 # missing function description raises StopIteration instead of returning None.
 # See data/bfcl/LICENSE for the upstream Apache-2.0 license.
@@ -29,6 +30,15 @@ PYTHON_TYPE_MAPPING = {
 
 def _failure(error_type, detail):
     return {'valid': False, 'error_type': error_type, 'error': [detail]}
+
+
+class MissingArrayItems(ValueError):
+    pass
+
+
+def _has_array_item_type(property_schema):
+    items = property_schema.get('items')
+    return isinstance(items, dict) and 'type' in items
 
 
 def ast_checker(func_descriptions, calls, possible_answers, category):
@@ -194,7 +204,12 @@ def simple_function_checker(description, call, possible_answer):
         property_schema = properties[param]
         schema_type = property_schema['type']
         expected_type = PYTHON_TYPE_MAPPING[schema_type]
-        nested_type = PYTHON_TYPE_MAPPING[property_schema['items']['type']] if schema_type in ('array', 'tuple') else None
+        nested_type = None
+        if schema_type in ('array', 'tuple'):
+            if not _has_array_item_type(property_schema):
+                path = ('properties', param, 'items', 'type')
+                raise MissingArrayItems(f"Function {name!r} has no array item type at {path!r}.")
+            nested_type = PYTHON_TYPE_MAPPING[property_schema['items']['type']]
         if schema_type == 'tuple' and type(value) is tuple:
             value = list(value)
         if schema_type == 'float' and type(value) is int:
