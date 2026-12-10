@@ -14,7 +14,7 @@ from .client import DEFAULT_SAMPLING_SEED, build_body, complete, count_tokens, e
 from .core import select_tasks
 from .manifest import SCHEMA, dataset_digests, load_runtime_manifest, runtime_errors, schema_errors
 from .metadata import git_state, source_digest
-from .metrics import ESTIMATE_LABEL, build_token_estimate, suite_efficiency, task_account, turn_account
+from .metrics import ESTIMATE_LABEL, build_token_estimate, grading_time, suite_efficiency, task_account, turn_account
 from .reporting import WILSON_NOTE, format_rate_interval, pass_at_1_intervals
 from .stats import summarize_seeds
 from .status import Status, status_metrics
@@ -417,7 +417,12 @@ def _run(args):
                     record['response'] = result
                     choice = result['choices'][0]
                     record['finish_reason'] = choice.get('finish_reason')
-                    score = record['score'] = grade(task, choice['message'])
+                    message = choice['message']
+                    grading_started = time.monotonic()
+                    try:
+                        score = record['score'] = grade(task, message)
+                    finally:
+                        record['time'].update(grading_time(record['wall_s'], time.monotonic() - grading_started))
                     if score['status'] == Status.INFRA_ERROR:
                         execution = score.get('execution', {})
                         reason = score.get('status_reason') or execution.get('status_reason', 'Grader infrastructure failure')

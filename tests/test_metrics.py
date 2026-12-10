@@ -11,6 +11,8 @@ import unittest
 from bench.aggregate_comparison import summarize
 from bench.metrics import (
     ESTIMATE_LABEL,
+    _account_view,
+    grading_time,
     build_token_estimate,
     efficiency_table,
     format_metric,
@@ -289,16 +291,57 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(summary['coding']['prompt_tokens']['median'], 3)
         self.assertIsNone(summary['agents']['tokens']['total_tokens'])
 
+    def test_attempt_task_time(self):
+        for wall, elapsed, grading, total in (
+            (1.2345, 0.12346, 0.1235, 1.358),
+            (None, 0.125, 0.125, None),
+            (1.25, None, None, None),
+        ):
+            with self.subTest(wall=wall, elapsed=elapsed):
+                timing = {'wall_s': wall, **grading_time(wall, elapsed)}
+                for measurement in (timing, _account_view({'time': timing})):
+                    self.assertEqual(measurement['wall_s'], wall)
+                    self.assertEqual(measurement['grading_s'], grading)
+                    self.assertEqual(measurement['total_task_s'], total)
+        for row in ({'wall_s': 1}, {'time': {'wall_s': 1}}):
+            view = _account_view(row)
+            self.assertIsNone(view['grading_s'])
+            self.assertIsNone(view['total_task_s'])
+
+    def test_account_view_recomputes_incorrect_recorded_task_time(self):
+        row = {'time': {'wall_s': 1.2345, 'grading_s': 0.1235, 'total_task_s': 99}}
+        self.assertEqual(_account_view(row)['total_task_s'], 1.358)
+
     def test_table_renders_missing_as_na(self):
         present = suite_efficiency([{
             'tokens': {'prompt_tokens': 100, 'completion_tokens': 300, 'total_tokens': 400},
-            'time': {'wall_s': 4, 'prefill_s': 0.6, 'decode_s': 3.2},
+            'time': {'wall_s': 4, 'prefill_s': 0.6, 'decode_s': 3.2,
+                     'grading_s': 1.25, 'total_task_s': 5.25},
             'score': {'functional_pass': True},
         }])
         missing = suite_efficiency([{'wall_s': 1, 'score': {'functional_pass': False}}])
         table = efficiency_table([('example', 'custom', present), ('old-run', 'custom', missing)])
-        self.assertIn('| example | custom | 400 | 400 | 400 | 4 | 4 | 4 | 0.6 | 3.2 |', table)
-        self.assertIn('| old-run | custom | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a |', table)
+        self.assertEqual(table.splitlines(), [
+            '| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | '
+            'Total time s | Median time s | Time/solved s | Prefill s | Decode s | Total task s | Median task s |',
+            '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+            '| example | custom | 400 | 400 | 400 | 4 | 4 | 4 | 0.6 | 3.2 | 5.25 | 5.25 |',
+            '| old-run | custom | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | n/a |',
+        ])
+        self.assertEqual(present['time']['attempts_with_total_task'], 1)
+        for key in ('attempts_with_total_task', 'total_task_s_total', 'median_total_task_s'):
+            self.assertNotIn(key, missing['time'])
+        self.assertEqual(efficiency_table([('old-run', 'custom', missing)]).splitlines(), [
+            '| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | '
+            'Total time s | Median time s | Time/solved s | Prefill s | Decode s |',
+            '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|',
+            '| old-run | custom | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a |',
+        ])
+        mixed = suite_efficiency([{'time': {'wall_s': 4, 'grading_s': 1.25, 'total_task_s': 5.25}},
+                                  {'wall_s': 1}])['time']
+        self.assertEqual(mixed['attempts_with_total_task'], 1)
+        self.assertIsNone(mixed['total_task_s_total'])
+        self.assertIsNone(mixed['median_total_task_s'])
         self.assertEqual(format_metric(None), 'n/a')
 
 
@@ -448,6 +491,10 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(attempt['time']['prefill_s'], 0.2)
             self.assertEqual(attempt['time']['decode_s'], 0.8)
             self.assertEqual(attempt['wall_s'], attempt['time']['wall_s'])
+            self.assertEqual(attempt['wall_s'], attempt['request_accounts'][0]['wall_s'])
+            self.assertGreaterEqual(attempt['time']['grading_s'], 0)
+            self.assertEqual(attempt['time']['total_task_s'],
+                             round(attempt['wall_s'] + attempt['time']['grading_s'], 4))
             self.assertNotIn('token_estimate', attempt)
             self.assertEqual(len(attempt['request_accounts']), 1)
 
@@ -533,6 +580,8 @@ class HarnessTests(unittest.TestCase):
             self.assertIsInstance(attempt['wall_s'], float)
             self.assertEqual(attempt['time']['wall_s'], attempt['wall_s'])
             self.assertIsNone(attempt['time']['prefill_s'])
+            self.assertIsNone(attempt['time']['grading_s'])
+            self.assertIsNone(attempt['time']['total_task_s'])
             self.assertEqual(rows[2], {'type': 'stop', 'reason': 'error_requires_inspection'})
 
     def test_report_renders_legacy_rows_without_inventing_tokens(self):
