@@ -142,6 +142,14 @@ def _sum_complete(values):
     return sum(values)
 
 
+def grading_time(wall_s, elapsed_s):
+    grading_s = None if elapsed_s is None else round(elapsed_s, 4)
+    return {
+        'grading_s': grading_s,
+        'total_task_s': None if wall_s is None or grading_s is None else round(wall_s + grading_s, 4),
+    }
+
+
 def task_account(turns):
     """Sum every request used to solve one task.
 
@@ -180,6 +188,8 @@ def task_account(turns):
             'decode_s': None if decode is None else round(decode, 6),
             'requests': len(turns),
             'prefill_decode_source': 'timings' if has_server_time else None,
+            'grading_s': None,
+            'total_task_s': None,
         },
         'requests_detail': [_public_turn(turn) for turn in turns],
     }
@@ -213,13 +223,16 @@ def _account_view(row):
     if 'tokens' in row or 'time' in row:
         tokens = row.get('tokens') if isinstance(row.get('tokens'), dict) else {}
         recorded_time = row.get('time') if isinstance(row.get('time'), dict) else {}
-        wall = recorded_time.get('wall_s') if 'wall_s' in recorded_time else row.get('wall_s')
+        wall = _seconds(recorded_time.get('wall_s') if 'wall_s' in recorded_time else row.get('wall_s'))
+        grading = _seconds(recorded_time.get('grading_s'))
         return {
             'prompt_tokens': _whole_number(tokens.get('prompt_tokens')),
             'completion_tokens': _whole_number(tokens.get('completion_tokens')),
             'reasoning_tokens': _whole_number(tokens.get('reasoning_tokens')),
             'total_tokens': _whole_number(tokens.get('total_tokens')),
-            'wall_s': _seconds(wall),
+            'wall_s': wall,
+            'grading_s': grading,
+            'total_task_s': _seconds(recorded_time.get('total_task_s')) if wall is not None and grading is not None else None,
             'prefill_s': _seconds(recorded_time.get('prefill_s')),
             'decode_s': _seconds(recorded_time.get('decode_s')),
             'solved': solved,
@@ -233,6 +246,8 @@ def _account_view(row):
         'reasoning_tokens': usage['reasoning_tokens'],
         'total_tokens': usage['total_tokens'],
         'wall_s': _seconds(row.get('wall_s')),
+        'grading_s': None,
+        'total_task_s': None,
         'prefill_s': timing['prefill_s'],
         'decode_s': timing['decode_s'],
         'solved': solved,
@@ -277,6 +292,8 @@ def suite_efficiency(rows):
     reasoning_total = _total_if_complete([view['reasoning_tokens'] for view in views])
     total_tokens, median_tokens = _if_complete([view['total_tokens'] for view in views])
     wall_total, wall_median = _if_complete([view['wall_s'] for view in views], 4)
+    task_times = [view['total_task_s'] for view in views]
+    task_total, task_median = _if_complete(task_times, 4)
     prefill_total, prefill_median = _if_complete([view['prefill_s'] for view in views], 6)
     decode_total, decode_median = _if_complete([view['decode_s'] for view in views], 6)
     with_usage = sum(
@@ -310,6 +327,9 @@ def suite_efficiency(rows):
             'total_decode_s': decode_total,
             'median_decode_s': decode_median,
             'decode_per_solved_task_s': _per_solved(decode_total, solved),
+            'total_task_s_total': task_total,
+            'median_total_task_s': task_median,
+            'attempts_with_total_task': sum(value is not None for value in task_times),
         },
     }
 
@@ -330,9 +350,9 @@ def efficiency_table(entries):
     """
     header = (
         '| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | '
-        'Total time s | Median time s | Time/solved s | Prefill s | Decode s |'
+        'Total time s | Median time s | Time/solved s | Prefill s | Decode s | Total task s | Median task s |'
     )
-    separator = '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|'
+    separator = '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|'
     lines = [header, separator]
     fields = (
         ('tokens', 'total_tokens'),
@@ -343,6 +363,8 @@ def efficiency_table(entries):
         ('time', 'time_per_solved_task_s'),
         ('time', 'total_prefill_s'),
         ('time', 'total_decode_s'),
+        ('time', 'total_task_s_total'),
+        ('time', 'median_total_task_s'),
     )
     for model, suite, efficiency in entries:
         cells = [str(model), str(suite)]

@@ -463,6 +463,8 @@ def attempt_measurements(row, source):
         values.update(wall_s=measurement(timing.get("wall_s", row.get("wall_s"))),
                       prefill_s=measurement(timing.get("prefill_s")),
                       decode_s=measurement(timing.get("decode_s")))
+        if values["wall_s"] is not None and measurement(timing.get("grading_s")) is not None:
+            values["total_task_s"] = measurement(timing.get("total_task_s"))
         return values
 
     response = optional_object(row, "response", source, allow_malformed=True)
@@ -566,7 +568,8 @@ def report_unverified(path, value, diffs, warnings):
 
 def rounded_places(key):
     """Decimal places bench.metrics uses for a published time field, or None."""
-    if key.endswith("_per_solved_task_s") or key in ("total_wall_s", "median_wall_s"):
+    if key.endswith("_per_solved_task_s") or key in ("total_wall_s", "median_wall_s",
+                                                            "total_task_s_total", "median_total_task_s"):
         return 4
     if key in ("total_prefill_s", "median_prefill_s", "total_decode_s", "median_decode_s"):
         return 6
@@ -699,6 +702,15 @@ def compare_efficiency(path, published, attempts, diffs, warnings):
             timing[f"{per_solved_name}_per_solved_task_s"] = (
                 round(float(total), places) / solved if total is not None and solved else None
             )
+        task_times = [account.get("total_task_s") for account in accounts]
+        total, middle = complete_stats(task_times)
+        task_metrics = {
+            "total_task_s_total": total,
+            "median_total_task_s": middle,
+            "attempts_with_total_task": sum(value is not None for value in task_times),
+        }
+        if isinstance(published["time"], dict) and task_metrics.keys() & published["time"].keys():
+            timing.update(task_metrics)
         compare(f"{path}.time", published["time"], timing, diffs, warnings=warnings, rounded_seconds=True)
 
 
