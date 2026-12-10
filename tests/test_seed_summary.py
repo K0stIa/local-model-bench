@@ -152,9 +152,6 @@ class SeedSummaryTests(unittest.TestCase):
         rows = [row('a', 42, True), row('a', 43, False), row('b', 43, False, 'infra_error')]
         report = json.loads(self.report(rows))
         self.assertEqual(report.pop('seed_summary')['mean'], .5)
-        self.assertIsNone(report['time'].pop('total_task_s_total'))
-        self.assertIsNone(report['time'].pop('median_total_task_s'))
-        self.assertEqual(report['time'].pop('attempts_with_total_task'), 0)
         golden = Path(__file__).with_name('fixtures') / 'bench_report_origin_main.json'
         self.assertEqual(report, json.loads(golden.read_text()))
 

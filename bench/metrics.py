@@ -232,7 +232,7 @@ def _account_view(row):
             'total_tokens': _whole_number(tokens.get('total_tokens')),
             'wall_s': wall,
             'grading_s': grading,
-            'total_task_s': _seconds(recorded_time.get('total_task_s')) if wall is not None and grading is not None else None,
+            'total_task_s': None if wall is None or grading is None else round(wall + grading, 4),
             'prefill_s': _seconds(recorded_time.get('prefill_s')),
             'decode_s': _seconds(recorded_time.get('decode_s')),
             'solved': solved,
@@ -293,6 +293,7 @@ def suite_efficiency(rows):
     total_tokens, median_tokens = _if_complete([view['total_tokens'] for view in views])
     wall_total, wall_median = _if_complete([view['wall_s'] for view in views], 4)
     task_times = [view['total_task_s'] for view in views]
+    with_task_time = sum(value is not None for value in task_times)
     task_total, task_median = _if_complete(task_times, 4)
     prefill_total, prefill_median = _if_complete([view['prefill_s'] for view in views], 6)
     decode_total, decode_median = _if_complete([view['decode_s'] for view in views], 6)
@@ -327,9 +328,11 @@ def suite_efficiency(rows):
             'total_decode_s': decode_total,
             'median_decode_s': decode_median,
             'decode_per_solved_task_s': _per_solved(decode_total, solved),
-            'total_task_s_total': task_total,
-            'median_total_task_s': task_median,
-            'attempts_with_total_task': sum(value is not None for value in task_times),
+            **({
+                'total_task_s_total': task_total,
+                'median_total_task_s': task_median,
+                'attempts_with_total_task': with_task_time,
+            } if with_task_time else {}),
         },
     }
 
@@ -350,10 +353,9 @@ def efficiency_table(entries):
     """
     header = (
         '| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | '
-        'Total time s | Median time s | Time/solved s | Prefill s | Decode s | Total task s | Median task s |'
+        'Total time s | Median time s | Time/solved s | Prefill s | Decode s |'
     )
-    separator = '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|'
-    lines = [header, separator]
+    separator = '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|'
     fields = (
         ('tokens', 'total_tokens'),
         ('tokens', 'median_tokens_per_task'),
@@ -363,13 +365,16 @@ def efficiency_table(entries):
         ('time', 'time_per_solved_task_s'),
         ('time', 'total_prefill_s'),
         ('time', 'total_decode_s'),
-        ('time', 'total_task_s_total'),
-        ('time', 'median_total_task_s'),
     )
+    if any('total_task_s_total' in efficiency['time'] for _, _, efficiency in entries):
+        header += ' Total task s | Median task s |'
+        separator += '---:|---:|'
+        fields += (('time', 'total_task_s_total'), ('time', 'median_total_task_s'))
+    lines = [header, separator]
     for model, suite, efficiency in entries:
         cells = [str(model), str(suite)]
         for group, key in fields:
-            cells.append(format_metric(efficiency[group][key]))
+            cells.append(format_metric(efficiency[group].get(key)))
         lines.append('| ' + ' | '.join(cells) + ' |')
     return '\n'.join(lines)
 

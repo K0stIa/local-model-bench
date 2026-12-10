@@ -62,12 +62,6 @@ class AuditParityTests(unittest.TestCase):
             report = exporter.audit(raw)
         # The exporter hardcodes the full publication's attempt count.
         report["full_attempts"] = sum(map(len, suites.values())) * len(models)
-        for model in report["models"].values():
-            for section in (model, *model["suites"].values()):
-                timing = section["time"]
-                self.assertIsNone(timing.pop("total_task_s_total"))
-                self.assertIsNone(timing.pop("median_total_task_s"))
-                self.assertEqual(timing.pop("attempts_with_total_task"), 0)
         self.assertEqual(json.loads((FIXTURE / "SUMMARY.json").read_text()), report)
 
     def test_public_expected_task_ids_match_seed_42_selection(self):

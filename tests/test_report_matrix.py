@@ -660,16 +660,6 @@ class ReportMatrixTest(unittest.TestCase):
             for name, actual in legacy_outputs(root, Path(directory)).items():
                 with self.subTest(name=name):
                     expected = (FIXTURES.parent.parent / 'legacy_cli_golden' / name).read_bytes()
-                    if name in ('report.json', 'expanded.json'):
-                        lines = []
-                        for line in actual.splitlines(keepends=True):
-                            field = line.lstrip()
-                            if field == b'"total_task_s_total": null,\n':
-                                lines[-1] = lines[-1].removesuffix(b',\n') + b'\n'
-                            elif field not in (b'"median_total_task_s": null,\n',
-                                               b'"attempts_with_total_task": 0\n'):
-                                lines.append(line)
-                        actual = b''.join(lines)
                     self.assertEqual(actual, expected.replace(b'@RAW@', os.fsencode(FIXTURES.resolve())))
 
     def test_ambiguous_sensitivity_preserves_time_budget_failures(self):

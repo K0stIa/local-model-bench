@@ -308,6 +308,10 @@ class AggregateTests(unittest.TestCase):
             self.assertIsNone(view['grading_s'])
             self.assertIsNone(view['total_task_s'])
 
+    def test_account_view_recomputes_incorrect_recorded_task_time(self):
+        row = {'time': {'wall_s': 1.2345, 'grading_s': 0.1235, 'total_task_s': 99}}
+        self.assertEqual(_account_view(row)['total_task_s'], 1.358)
+
     def test_table_renders_missing_as_na(self):
         present = suite_efficiency([{
             'tokens': {'prompt_tokens': 100, 'completion_tokens': 300, 'total_tokens': 400},
@@ -325,7 +329,14 @@ class AggregateTests(unittest.TestCase):
             '| old-run | custom | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | n/a |',
         ])
         self.assertEqual(present['time']['attempts_with_total_task'], 1)
-        self.assertEqual(missing['time']['attempts_with_total_task'], 0)
+        for key in ('attempts_with_total_task', 'total_task_s_total', 'median_total_task_s'):
+            self.assertNotIn(key, missing['time'])
+        self.assertEqual(efficiency_table([('old-run', 'custom', missing)]).splitlines(), [
+            '| Model | Suite | Total tokens | Median tokens/task | Tokens/solved | '
+            'Total time s | Median time s | Time/solved s | Prefill s | Decode s |',
+            '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|',
+            '| old-run | custom | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a |',
+        ])
         mixed = suite_efficiency([{'time': {'wall_s': 4, 'grading_s': 1.25, 'total_task_s': 5.25}},
                                   {'wall_s': 1}])['time']
         self.assertEqual(mixed['attempts_with_total_task'], 1)
