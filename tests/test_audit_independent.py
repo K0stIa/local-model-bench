@@ -204,6 +204,38 @@ class IndependentAuditTests(unittest.TestCase):
         self.assertFalse(self.audit_md.exists())
         self.assertFalse(self.signoff.exists())
 
+    def publish_task_times(self, total=1.2):
+        summary = json.loads(self.summary.read_text())
+        suite = summary["models"]["synthetic-alpha"]["suites"]["humanevalplus"]
+        for name in (ALPHA_HUMANEVAL, ALPHA_RESUME):
+            path = self.raw / name
+            original_hash = sha256(path.read_bytes()).hexdigest()
+            rows = self.read_trace(name)
+            for row in rows:
+                if row["type"] == "result":
+                    account = task_account([turn_account(row["response"], row["wall_s"])])
+                    row.update(tokens=account["tokens"], time=account["time"])
+                    row["time"].update(grading_s=0.2, total_task_s=99)
+            self.write_trace(name, rows)
+            for entry in suite["provenance"]:
+                if entry["result_file_sha256"] == original_hash:
+                    entry["result_file_sha256"] = sha256(path.read_bytes()).hexdigest()
+        suite["time"].update(
+            total_task_s_total=total, median_total_task_s=0.4, attempts_with_total_task=3,
+        )
+        self.write_summary(summary)
+
+    def test_published_task_times_pass_with_independently_recomputed_totals(self):
+        self.publish_task_times()
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Audit passed for 24 attempts", result.stdout)
+
+    def test_wrong_published_task_time_total_fails(self):
+        self.publish_task_times(total=9)
+        stderr = self.assert_audit_failed("time.total_task_s_total")
+        self.assertNotIn("unverified numeric field", stderr)
+
     def test_flat_token_and_time_sums(self):
         result = self.run_audit()
         self.assertEqual(result.returncode, 0, result.stderr)
