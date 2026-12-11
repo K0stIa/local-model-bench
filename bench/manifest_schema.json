@@ -55,7 +55,8 @@
         "properties": {
           "task": {"$ref": "#/$defs/text"},
           "repeat": {"type": "integer", "minimum": 0},
-          "seed": {"type": "integer"}
+          "seed": {"type": "integer"},
+          "sampling_seed": {"type": "integer", "minimum": 0}
         }
       }
     },
