@@ -195,7 +195,7 @@ class ManifestTests(unittest.TestCase):
         })
         self.assertEqual(len(rows[1:]), 4)
         self.assertEqual(manifest['attempts'], [
-            {'task': row['task'], 'repeat': row['repeat'], 'seed': 17} for row in rows[1:]
+            {'task': row['task'], 'repeat': row['repeat'], 'seed': 17, 'sampling_seed': 17} for row in rows[1:]
         ])
         for row in rows[1:]:
             self.assertEqual(row['request']['seed'], 17)
