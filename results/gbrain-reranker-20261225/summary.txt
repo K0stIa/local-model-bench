@@ -1,0 +1,93 @@
+slice system nDCG@10 R@1 R@5 R@10 MRR
+all direct/vector 78.92 68.75 85.42 89.58 0.759
+all direct/cap2-50 89.40 83.33 93.75 95.83 0.875
+all direct/chunks-50 86.73 83.33 89.58 89.58 0.862
+all direct/cap2-25 85.61 81.25 87.50 89.58 0.848
+all direct/chunks-20 86.46 85.42 87.50 87.50 0.867
+all live/before 83.80 77.08 85.42 91.67 0.818
+all live/after 78.90 70.83 87.50 87.50 0.765
+en direct/vector 76.57 70.83 79.17 83.33 0.752
+en direct/cap2-50 86.92 83.33 91.67 91.67 0.856
+en direct/chunks-50 83.33 79.17 87.50 87.50 0.824
+en direct/cap2-25 83.88 79.17 87.50 87.50 0.832
+en direct/chunks-20 81.25 79.17 83.33 83.33 0.813
+en live/before 80.26 75.00 79.17 87.50 0.786
+en live/after 82.76 79.17 87.50 87.50 0.816
+uk direct/vector 81.27 66.67 91.67 95.83 0.767
+uk direct/cap2-50 91.88 83.33 95.83 100.00 0.893
+uk direct/chunks-50 90.13 87.50 91.67 91.67 0.900
+uk direct/cap2-25 87.35 83.33 87.50 91.67 0.864
+uk direct/chunks-20 91.67 91.67 91.67 91.67 0.922
+uk live/before 87.35 79.17 91.67 95.83 0.850
+uk live/after 75.04 62.50 87.50 87.50 0.713
+code direct/vector 60.36 50.00 66.67 75.00 0.569
+code direct/cap2-50 74.42 66.67 83.33 83.33 0.720
+code direct/chunks-50 62.50 58.33 66.67 66.67 0.626
+code direct/cap2-25 63.59 58.33 66.67 66.67 0.641
+code direct/chunks-20 66.67 66.67 66.67 66.67 0.685
+code live/before 69.44 58.33 75.00 83.33 0.654
+code live/after 66.09 58.33 75.00 75.00 0.635
+direct arm vs vector: nDCG delta [95% CI] improved unchanged degraded, target in pool, rerank s median/mean/p95
+cap2-50 +10.48 [ 1.74 19.74] 12 32 4 47 16.28 16.81 20.58
+chunks-50 +7.81 [ 1.02 15.33] 10 34 4 45 17.49 17.29 21.66
+cap2-25 +6.69 [-0.62 14.53] 10 34 4 45 8.37 8.54 10.57
+chunks-20 +7.54 [ 2.46 13.16] 9 38 1 43 6.71 6.69 8.52
+live after vs before:
+after_vs_before -4.91 [-17.02   6.91] 7 30 11
+after_vs_before_en +2.50 [-13.69  19.42] 4 16 4
+after_vs_before_uk -12.31 [-29.23   4.27] 3 14 7
+before_total 344.00 336.58 367.65
+after_total 19516.00 19886.79 26446.75
+after_rerank_stage 19167.00 19515.10 26024.10
+after_wall_s 19.69 20.04 26.53
+after_rerank_stage_en 16430.00 16149.83 19354.95
+after_rerank_stage_uk 22784.00 22880.38 26392.30
+i lang kind page vec cap2-50 chunks-50 cap2-25 chunks-20 live_before live_after
+0 en vision 281 1 1 1 1 1 1 1
+1 uk slam 289 1 1 1 1 1 1 1
+2 uk slam 305 1 1 2 1 1 1 4
+3 en slam 307 1 1 1 1 1 1 1
+4 uk slam 308 1 1 1 1 1 1 1
+5 en slam 329 1 1 1 1 1 1 1
+6 uk slam 417 1 1 1 1 1 1 1
+7 en vision 433 1 1 1 1 1 1 1
+8 uk slam 461 29 2 29 29 29 11 2
+9 en slam 463 1 1 1 1 1 1 1
+10 uk vision 531 1 2 1 2 1 1 2
+11 en robotics 543 1 1 1 1 1 1 1
+12 uk slam 561 1 1 1 1 1 1 1
+13 en slam 563 1 1 1 1 1 1 1
+14 uk slam 600 3 1 1 1 1 1 1
+15 en slam 603 8 4 3 3 3 8 4
+16 uk slam 648 3 1 1 1 1 1 1
+17 en slam 662 1 1 1 1 1 1 1
+18 uk slam 678 1 1 1 1 1 1 1
+19 en vision 695 1 1 1 1 1 1 1
+20 uk slam 710 1 1 1 1 1 1 1
+21 en slam 783 2 1 1 1 1 2 20
+22 uk slam 460 2 1 1 1 1 1 1
+23 en robotics 341 1 1 1 1 1 1 1
+24 en ml 274 1 1 1 1 1 1 1
+25 uk ml 353 1 1 1 1 1 1 4
+26 en ml 367 1 1 1 1 1 1 1
+27 uk ml 380 1 1 1 1 1 1 1
+28 en ml 416 1 1 1 1 1 1 1
+29 uk ml 541 2 1 1 1 1 2 1
+30 en ml 443 19 1 1 1 19 8 1
+31 uk ml 511 1 10 1 7 1 1 32
+32 en robotics 613 4 1 1 1 1 12 1
+33 uk robotics 698 1 1 1 1 1 1 17
+34 en ml 749 1 1 1 1 1 1 1
+35 uk robotics 766 1 1 1 1 1 1 5
+36 en code 732 1 1 1 1 1 1 1
+37 uk code 624 1 1 1 1 1 1 1
+38 en code 498 1 1 1 1 1 1 1
+39 uk code 372 1 1 1 1 1 1 1
+40 uk code 20 6 1 14 15 11 1 1
+41 en code 53 18 32 28 18 18 1 None
+42 uk code 55 3 3 1 1 1 3 None
+43 en code 100 22 1 22 22 22 None 1
+44 uk code 116 5 1 1 1 1 7 1
+45 en code 118 44 44 44 44 44 25 28
+46 uk code 135 1 1 1 1 1 3 3
+47 en code 158 1 4 3 2 1 1 4
