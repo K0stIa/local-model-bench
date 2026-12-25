@@ -80,8 +80,11 @@ The [48 queries](../../data/gbrain/queries.tsv) are the synthetic set from the e
 
 ```bash
 python3 scripts/gbrain_reranker.py --snapshot .cache/gbrain/live.jsonl --output /tmp/direct.json
-python3 scripts/gbrain_reranker_live.py /tmp/live-query.json
+python3 scripts/gbrain_reranker_live.py /tmp/live-on.json --reranker on
+GBRAIN_DATABASE_URL=<url of a database copy with search.reranker.enabled=false> \
+  python3 scripts/gbrain_reranker_live.py /tmp/live-off.json --reranker off
+python3 scripts/gbrain_reranker_live_pair.py /tmp/live-off.json /tmp/live-on.json /tmp/live.json
 python3 scripts/gbrain_reranker_summary.py results/gbrain-reranker-20261225
 ```
 
-The snapshot contains private text and stays outside git. `gbrain_reranker_live.py` runs the installed CLI with the reranker as configured.
+The snapshot contains private text and stays outside git. `gbrain_reranker_live.py --reranker on` runs the installed CLI with the reranker as configured and checks that rows carry rerank scores. `--reranker off` checks that no row carries a rerank score, so it fails if it reaches the live configuration instead of the copy. `gbrain_reranker_live_pair.py` joins both passes into the `live.json` schema that the summary reads. Rebuilding `live.json` from the saved off-pass outputs of this run reproduces the committed ranks and timings exactly. The committed `live.json` also keeps `reconstructed_before_from_delta`, the rank rebuilt from `reranker_delta` on the 6 queries where that rebuild succeeded.

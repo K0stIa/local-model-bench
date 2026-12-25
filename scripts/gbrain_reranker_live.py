@@ -1,14 +1,18 @@
-"""Live gbrain query sanity check on the 48 gbrain benchmark queries.
+"""Live gbrain query A/B on the 48 gbrain benchmark queries, reranker on vs off.
 
-Runs the installed CLI once per query with the reranker as configured, and rebuilds the
-pre-rerank order of the returned rows from reranker_delta (original index = position + delta).
-Stores only ids, ranks and timings, never result text.
+Runs the installed CLI once per query in two passes:
+  on   the live configuration, reranker as configured;
+  off  the same queries with the reranker disabled.
+The off pass must not change the live configuration. Point it at a copy of the database
+whose only change is search.reranker.enabled=false, through GBRAIN_DATABASE_URL in the
+environment of this process. The off pass refuses to record rows that carry a rerank score.
+Writes one file per pass with ids, ranks and timings only, never result text.
 """
+import argparse
 import csv
 import json
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 QUERIES = Path(__file__).resolve().parents[1] / "data/gbrain/queries.tsv"
@@ -21,7 +25,10 @@ def rank_of(pages, target):
 
 
 def main():
-    output = Path(sys.argv[1])
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("output", type=Path)
+    ap.add_argument("--reranker", choices=("on", "off"), required=True)
+    args = ap.parse_args()
     with QUERIES.open() as f:
         queries = list(csv.DictReader(f, delimiter="\t"))
     records = []
@@ -35,38 +42,26 @@ def main():
             raise RuntimeError(f"gbrain query failed on query {qi}: {proc.stderr[-500:]}")
         data = json.loads(proc.stdout)
         rows = data["results"]
-        after = [r["page_id"] for r in rows]
-        deltas = [r.get("reranker_delta") for r in rows]
-        reranked = all(d is not None for d in deltas) and any(r.get("rerank_score") is not None for r in rows)
-        before = None
-        if reranked:
-            pre = [None] * len(rows)
-            ok = True
-            for pos, d in enumerate(deltas):
-                j = pos + d
-                if 0 <= j < len(rows) and pre[j] is None:
-                    pre[j] = rows[pos]["page_id"]
-                else:
-                    ok = False
-            before = pre if ok and None not in pre else None
+        reranked_rows = sum(r.get("rerank_score") is not None for r in rows)
+        if args.reranker == "off" and reranked_rows:
+            raise RuntimeError(f"query {qi}: reranker still active in the off pass")
+        if args.reranker == "on" and not reranked_rows:
+            raise RuntimeError(f"query {qi}: reranker did not score any row in the on pass")
+        pages = list(dict.fromkeys(r["page_id"] for r in rows))
         t = data.get("timings_ms", {})
-        stages = t.get("stages", {})
-        rec = {"i": qi, "page": target, "lang": q["lang"], "rows": len(rows), "reranked": reranked,
-               "reconstructed": before is not None, "wall_s": wall, "total_ms": t.get("total"),
-               "rerank_ms": stages.get("rerank"), "embed_ms": stages.get("embed"),
+        rec = {"i": qi, "page": target, "lang": q["lang"], "rows": len(rows), "reranked_rows": reranked_rows,
+               "wall_s": round(wall, 3), "total_ms": t.get("total"),
+               "rerank_ms": t.get("stages", {}).get("rerank"),
                "rerank_calls": data.get("cost", {}).get("rerank", {}).get("calls"),
                "rerank_tokens": data.get("cost", {}).get("rerank", {}).get("input_tokens"),
-               "rank_after": rank_of(after, target),
-               "rank_before": rank_of(before, target) if before is not None else None,
-               "after": list(dict.fromkeys(after))[:10]}
+               "rank": rank_of(pages, target), "top10": pages[:10]}
         records.append(rec)
-        print(qi, q["lang"], "before", rec["rank_before"], "after", rec["rank_after"],
+        print(qi, q["lang"], args.reranker, "rank", rec["rank"],
               f"rerank {rec['rerank_ms']} ms total {rec['total_ms']} ms rows {len(rows)}", flush=True)
-    with output.open("x") as f:
-        json.dump({"limit": LIMIT, "queries": records}, f, indent=1)
+    with args.output.open("x") as f:
+        json.dump({"limit": LIMIT, "reranker": args.reranker, "queries": records}, f, indent=1)
         f.write("\n")
 
 
 if __name__ == "__main__":
     main()
-
