@@ -194,7 +194,7 @@ for name, alias in [("llama-swap", "embeddinggemma-2"), ("q06", "qwen3-embedding
             assert proc.poll() is None
             assert [m["id"] for m in json.load(http.open(base+"models"))["data"]] == [alias]
             for width in [None, 512, 128]:
-                body = dict(model=alias, input=["wheel odometry", "планування маршруту"],
+                body = dict(model=alias, input=["wheel odometry", "route planning"],
                             encoding_format="float")
                 if width:
                     body["dimensions"] = width
