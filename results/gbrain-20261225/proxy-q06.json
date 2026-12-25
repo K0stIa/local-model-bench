@@ -1,0 +1,47 @@
+{
+  "alias": "qwen3-embedding-0.6b",
+  "tests": [
+    {
+      "requested": null,
+      "status": 200,
+      "returned": 1024,
+      "norms": [
+        0.9999999721485109,
+        1.0000000047039717
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "requested": 512,
+      "status": 200,
+      "returned": 1024,
+      "norms": [
+        0.9999999721485109,
+        1.0000000047039717
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "requested": 128,
+      "status": 200,
+      "returned": 1024,
+      "norms": [
+        0.9999999721485109,
+        1.0000000047039717
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        1.0
+      ]
+    }
+  ]
+}

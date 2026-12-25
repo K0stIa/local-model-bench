@@ -1,0 +1,23 @@
+--- a/config.yaml
++++ b/config.yaml
+@@ -16,2 +16,20 @@
++routing:
++  router:
++    use: group
++    settings:
++      groups:
++        embeddings:
++          swap: false
++          exclusive: false
++          persistent: true
++          members: [qwen3-embedding-0.6b]
+ models:
++  qwen3-embedding-0.6b:
++    cmd: >-
++      env LD_LIBRARY_PATH=/home/kos/.local-model-bench-qwen4-20261204/runtime/llama-b12973
++      /home/kos/.local-model-bench-qwen4-20261204/runtime/llama-b12973/llama-server
++      -m /home/kos/.cache/gbrain-embeddings-astra/Qwen3-Embedding-0.6B-Q8_0.gguf
++      --alias qwen3-embedding-0.6b --host 127.0.0.1 --port ${PORT}
++      --embedding --pooling last -ngl 99 -c 4096 -b 4096 -ub 4096 -np 1 -t 4 -tb 4
++    ttl: 300
+   qwen3.8-27b-mtp:

@@ -1,0 +1,47 @@
+{
+  "alias": "embeddinggemma-2",
+  "tests": [
+    {
+      "requested": null,
+      "status": 200,
+      "returned": 768,
+      "norms": [
+        0.9999999670839717,
+        0.9999999825379315
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        0.9999999999999999
+      ]
+    },
+    {
+      "requested": 512,
+      "status": 200,
+      "returned": 768,
+      "norms": [
+        0.9999999670839717,
+        0.9999999825379315
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        0.9999999999999999
+      ]
+    },
+    {
+      "requested": 128,
+      "status": 200,
+      "returned": 768,
+      "norms": [
+        0.9999999670839717,
+        0.9999999825379315
+      ],
+      "tokens": 12,
+      "cosine_to_full_prefix": [
+        1.0,
+        0.9999999999999999
+      ]
+    }
+  ]
+}
