@@ -1,0 +1,49 @@
+page	lang	kind	query
+281	en	vision	Why would structure from motion fail on footage taken by a sub under sea ice?
+289	uk	slam	Як перемикати локалізацію на радар, коли падає якість лазерного сканування?
+305	uk	slam	Як пришвидшити обробку камери та IMU на різних відеокартах через Vulkan?
+307	en	slam	How can a greenhouse robot map fruit hidden behind leaves?
+308	uk	slam	Як об'єднати датчики обертання коліс з RGB-D та IMU для диференціальної бази?
+329	en	slam	Particle filter with attention for tracking pose inside a building under construction
+417	uk	slam	Де використали квадратний корінь замість нормальних рівнянь для оптимізації траєкторії з камерою й IMU?
+433	en	vision	Can recovering a lost camera pose help estimate scene depth with splats?
+461	uk	slam	Квадрокоптер сам вибирає наступну точку огляду для швидкої побудови карти
+463	en	slam	Pretrain navigation on range images instead of raw point clouds
+531	uk	vision	Як розбити велику підводну сцену на блоки для рендерингу гаусіанами?
+543	en	robotics	Which work coordinates autonomous drones to explore forest fires?
+561	uk	slam	Як зіставляти потік хмар точок з вулиці, зберігаючи історію у двох типах буферів?
+563	en	slam	State estimation with an IMU and several wide angle fisheye lenses
+600	uk	slam	Як втримати трекінг на однотонній стіні за допомогою відрізків у cuVSLAM?
+603	en	slam	Which real time Gaussian mapper corrects the trajectory when revisiting a place?
+648	uk	slam	Пошук раніше відвіданих місць на іншій планеті за спектральними каналами
+662	en	slam	Can a phone DSP track stereo cameras and motion sensors all day?
+678	uk	slam	Спільна оптимізація супутникових вимірів, лазерного сканера та IMU на GPU
+695	en	vision	Is unprocessed sensor data useful for reconstructing scenes through smoke?
+710	uk	slam	Як врахувати доплерівські швидкості від FMCW у лазерній одометрії?
+783	en	slam	Single camera and IMU dense mapping initialized by a feedforward network
+460	uk	slam	Як прив'язати розріджену карту без відомого масштабу до плану поверху?
+341	en	robotics	What broke during field trials of walking robots in simulated lunar terrain?
+274	en	ml	Adapt transforms to the data before compressing attention keys and values
+353	uk	ml	Як зменшити кеш уваги до одного біта на значення, змінивши простір квантування?
+367	en	ml	At which time steps is reduced precision most harmful in delta rule memory?
+380	uk	ml	Зміна параметризації softmax для зниження точності останнього шару мовної моделі
+416	en	ml	Can we store Adam moments in four bits by rounding in preconditioned coordinates?
+541	uk	ml	Як розподіляти бюджет бітів між різними частинами KV кешу?
+443	en	ml	How do previous replies affect which cheaper language model should answer next?
+511	uk	ml	Шукаю огляд зв'язку між оптимальним транспортом і навчанням з підкріпленням
+613	en	robotics	Train a flow based controller with only yes or no safety feedback
+698	uk	robotics	Як навчити робота проводити УЗД за демонстраціями лікаря з ручним датчиком?
+749	en	ml	Decision transformer that predicts future latent features instead of observations
+766	uk	robotics	Ручний інструмент для запису рухів пальців і збору даних для маніпулятора
+732	en	code	EmbeddingGemma 2 text vision and audio encoder architecture
+624	uk	code	Як LeapQuant стискає стан лінійної уваги?
+498	en	code	PCAsplat local regularizer for Gaussian primitives
+372	uk	code	Де у SQuAT застосовано сферичну ґратку?
+20	uk	code	У якому дайджесті згадували torch.compile?
+53	en	code	Find the session with git worktree and ROS 2 CMakeLists.txt edits
+55	uk	code	Знайди обговорення numpy та збірки colcon для VIO
+100	en	code	Find the CMake session involving both EKF and SRIF
+116	uk	code	Де обговорювали tf2 разом з rosbag2 та colcon?
+118	en	code	Which session mentions bun as well as rosbag2?
+135	uk	code	Порівняння vLLM та Vulkan у контексті Q4_K_M і ggml
+158	en	code	Find my rosbag2 discussion about NEES and IMU consistency

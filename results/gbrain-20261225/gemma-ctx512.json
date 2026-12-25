@@ -1,0 +1,124 @@
+{
+ "model": "gemma",
+ "context": 512,
+ "bytes": 333590944,
+ "gguf": "b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63",
+ "server": "77f9ee8f8e11940991a8fca51ec7ed339407860d68d762bef9d7be10495a8eaa",
+ "load": [
+  2.216796875,
+  2.53759765625,
+  2.42333984375
+ ],
+ "samples": [
+  {
+   "seconds": 0.017205151001689956,
+   "tokens": 32,
+   "inputs": 1,
+   "VmRSS": 162500,
+   "VmHWM": 162500,
+   "drm-resident-gtt": 220992,
+   "drm-resident-vram": 332936,
+   "drm-engine-compute": 58282744,
+   "gpu_ns": 13191291
+  },
+  {
+   "seconds": 0.09902683900145348,
+   "tokens": 504,
+   "inputs": 1,
+   "VmRSS": 164228,
+   "VmHWM": 164228,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 150540515,
+   "gpu_ns": 92257771
+  },
+  {
+   "seconds": 0.011159002999193035,
+   "tokens": 32,
+   "inputs": 1,
+   "VmRSS": 164420,
+   "VmHWM": 164420,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 158690916,
+   "gpu_ns": 8150401
+  },
+  {
+   "seconds": 0.06291521999810357,
+   "tokens": 504,
+   "inputs": 1,
+   "VmRSS": 165120,
+   "VmHWM": 165120,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 216737269,
+   "gpu_ns": 58046353
+  },
+  {
+   "seconds": 0.010009763995185494,
+   "tokens": 32,
+   "inputs": 1,
+   "VmRSS": 165312,
+   "VmHWM": 165312,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 223472863,
+   "gpu_ns": 6735594
+  },
+  {
+   "seconds": 0.05703686700144317,
+   "tokens": 504,
+   "inputs": 1,
+   "VmRSS": 165864,
+   "VmHWM": 165864,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 274072417,
+   "gpu_ns": 50599554
+  },
+  {
+   "seconds": 0.009678551999968477,
+   "tokens": 32,
+   "inputs": 1,
+   "VmRSS": 165988,
+   "VmHWM": 165988,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 280871689,
+   "gpu_ns": 6799272
+  },
+  {
+   "seconds": 0.05194392899284139,
+   "tokens": 504,
+   "inputs": 1,
+   "VmRSS": 166208,
+   "VmHWM": 166208,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 327540329,
+   "gpu_ns": 46668640
+  },
+  {
+   "seconds": 0.008909487994969822,
+   "tokens": 32,
+   "inputs": 1,
+   "VmRSS": 166208,
+   "VmHWM": 166208,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 333812291,
+   "gpu_ns": 6271962
+  },
+  {
+   "seconds": 0.05336142299347557,
+   "tokens": 504,
+   "inputs": 1,
+   "VmRSS": 166452,
+   "VmHWM": 166452,
+   "drm-resident-gtt": 230024,
+   "drm-resident-vram": 333380,
+   "drm-engine-compute": 381351978,
+   "gpu_ns": 47539687
+  }
+ ]
+}
